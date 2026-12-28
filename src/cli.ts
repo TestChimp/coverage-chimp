@@ -61,6 +61,10 @@ async function main(argv: string[]): Promise<number> {
   const report = (value: object) => {
     if (json) process.stdout.write(`${JSON.stringify(value)}\n`);
   };
+  if (argv[0] === '--help' || argv[0] === '-h') {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   try {
     if (process.platform === 'win32') throw new CliError('Windows is not supported yet.', 1);
     const command = parse(argv);

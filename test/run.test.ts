@@ -162,6 +162,12 @@ test('a passing run that our hooks never saw fails and says nothing was measured
   assert.match(json.error, /Nothing was measured/);
 });
 
+test('--help prints the usage', async () => {
+  const result = await chimp(['--help']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /coverage-chimp run --tests/);
+});
+
 test('wrong usage exits 2', async () => {
   for (const args of [[], ['nope'], ['run'], ['run', '--tests', '/does/not/exist'], ['run', '--what'], ['run', '--tests', '.', 'stray']]) {
     const result = await chimp(args);

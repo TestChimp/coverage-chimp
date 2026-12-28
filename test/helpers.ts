@@ -23,8 +23,13 @@ export interface Toy {
   env: NodeJS.ProcessEnv;
 }
 
+const made: string[] = [];
+process.on('exit', () => made.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+
 export function tempDir(label = 'chimp'): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `${label}-`));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${label}-`));
+  made.push(dir);
+  return dir;
 }
 
 async function freePort(): Promise<number> {
