@@ -9,13 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CodeCoverageConfig } from '@testchimp/code-coverage';
 import { isPython } from './collectors.js';
-import { childEnv, type ChildRun } from './env.js';
+import { childEnv, offlineEnv, type ChildRun } from './env.js';
 import { kill } from './processes.js';
 
 export interface Project {
   /** The repo's root. */
   root: string;
   config: CodeCoverageConfig;
+  jacocoVersion?: string;
 }
 
 const pythonComponents = (project: Project) => project.config.components.filter((c) => c.collectors.some(isPython));
@@ -26,7 +27,7 @@ export async function readProject(testsDir: string): Promise<Project | undefined
     const lib = await import('@testchimp/code-coverage');
     const { root } = await lib.GitRepo.open(testsDir);
     const config = lib.loadCodeCoverageConfig(root);
-    return config ? { root, config } : undefined;
+    return config ? { root, config, jacocoVersion: lib.JACOCO_VERSION } : undefined;
   } catch {
     return undefined;
   }
@@ -243,7 +244,7 @@ export async function collectPython({ run, project, settings, signal }: Collect)
   delete env.COVERAGE_FILE;
   delete env.COVERAGE_PROCESS_START;
   delete env.COVERAGE_PROCESS_CONFIG;
-  Object.assign(env, { COVERAGE_RCFILE: settings.rcFile, TMPDIR: temp, PYTHONDONTWRITEBYTECODE: '1' });
+  Object.assign(env, offlineEnv, { COVERAGE_RCFILE: settings.rcFile, TMPDIR: temp, PYTHONDONTWRITEBYTECODE: '1' });
   const cli = createRequire(import.meta.url).resolve('@testchimp/cli');
   const args = [
     cli,

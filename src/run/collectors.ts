@@ -20,6 +20,7 @@ export interface CollectorResult {
 
 export interface Evidence {
   inspect: { appPort: number; inspectorPort: number }[];
+  noPort?: Map<number, string>;
   /** App ports something was listening on before the run. */
   busyPorts: Set<number>;
   inspectors: InspectorReport[];
@@ -44,13 +45,13 @@ export interface Evidence {
   jacocoRefused: boolean;
 }
 
-const NO_JACOCO =
-  'The JaCoCo tool is not on this machine and Coverage Chimp does not download anything. ' +
-  'Put jacococli in ~/.testchimp/tools to measure Java.';
+const noJacoco = (version = '') =>
+  'The JaCoCo tool is not on this machine and Coverage Chimp does not download anything. To measure Java, put ' +
+  `jacococli ${version} at ~/.testchimp/tools/jacococli-${version}.jar.`;
 
 const NO_PYTHON_DATA =
   'The server wrote no data. Coverage Chimp only measures a Python server that Playwright starts with webServer, ' +
-  'and an up to date coverage.py must be installed in its Python.';
+  'and coverage.py 7.13 or newer must be installed in its Python.';
 
 const NO_HOOK =
   'No Python process of the server loaded our hook, so its data cannot be shown to be complete. The hook needs ' +
@@ -83,7 +84,7 @@ export function collectorResults(project: Project | undefined, evidence: Evidenc
         const what = collector.type === 'coverage-py' ? 'Python in a container' : `a deferred ${collector.type} collector`;
         return { ...base, status: 'not_supported' as const, reason: `Coverage Chimp cannot measure ${what} yet.` };
       }
-      const reason = whyNot(component.name, collector, evidence);
+      const reason = whyNot(component.name, collector, evidence, project!);
       return reason ? { ...base, status: 'not_measured' as const, reason } : { ...base, status: 'measured' as const };
     });
     // With one collector missing, what only it would have seen looks uncovered.
@@ -101,7 +102,7 @@ const PYTHON_CUT_SHORT = {
     'A Python process ended without writing its data, for example a worker that was killed, so the data is incomplete.',
 };
 
-function whyNot(component: string, collector: CollectorConfig, evidence: Evidence): string | undefined {
+function whyNot(component: string, collector: CollectorConfig, evidence: Evidence, project: Project): string | undefined {
   const python = isPython(collector);
   if (python && evidence.pythonCutShort) return PYTHON_CUT_SHORT[evidence.pythonCutShort];
   const status = evidence.closed.find((c) => c.componentName === component && c.collectorType === collector.type)?.status;
@@ -127,7 +128,7 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
     const problem = evidence.problems.get(component);
     return !problem || problem.startsWith('no coverage data') ? NO_PYTHON_DATA : `Its data could not be read: ${problem}`;
   }
-  if (collector.type === 'jacoco-tcp' && evidence.jacocoRefused) return NO_JACOCO;
+  if (collector.type === 'jacoco-tcp' && evidence.jacocoRefused) return noJacoco(project.jacocoVersion);
   if (collector.type === 'node-inspector') {
     return whyNotOurs(collector.endpoints, evidence) ?? 'Nothing was collected. Check the Playwright output and the source maps.';
   }
@@ -148,7 +149,7 @@ function whyNotEndpoint(endpoint: string, evidence: Evidence): string | undefine
   if (port === undefined) return `Coverage Chimp can only measure an inspector on this machine, not ${endpoint}.`;
   const appPorts = evidence.inspect.filter((i) => i.inspectorPort === port).map((i) => i.appPort);
   if (!appPorts.length) {
-    return `No app port is known for the inspector on port ${port}. Pass --inspect <app port>:${port}.`;
+    return evidence.noPort?.get(port) ?? `No app port is known for the inspector on port ${port}. Pass --inspect <app port>:${port}.`;
   }
   const reports = evidence.inspectors.filter((r) => r.inspectorPort === port);
   const busy = appPorts.find((appPort) => evidence.busyPorts.has(appPort));

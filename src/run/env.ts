@@ -36,6 +36,9 @@ export interface ServerOptions {
 /** The only setting of TestChimp's that its reporter has to write itself during a run. */
 const REPORTER_WRITES = ['TESTCHIMP_CODE_COVERAGE_ACTIVE'];
 
+/** Keeps the Go tools and git from fetching anything, in processes that only read what a run left. */
+export const offlineEnv = { GOTOOLCHAIN: 'local', GOPROXY: 'off', GIT_ALLOW_PROTOCOL: 'none' };
+
 /** A setting that nobody but us may set. */
 export function isGuarded(name: string): boolean {
   if (REPORTER_WRITES.includes(name)) return false;

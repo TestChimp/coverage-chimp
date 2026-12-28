@@ -2,16 +2,23 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { check } from './check/index.js';
+import { describe } from './check/print.js';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
 import { defaultRunsDir } from './run/runDir.js';
 
-const USAGE = `Usage: coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]
-  --inspect <app port>:<inspector port>  measure the Node server on that port (repeat for more servers)
+const USAGE = `Usage: coverage-chimp check --tests <folder with the Playwright config> [--json] [-- <playwright args>]
+       coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]
+check looks over the project without starting servers or running tests. run measures one run of the suite.
+  --allow-remote                         go ahead although the tests run against another machine
+  --inspect <app port>:<inspector port>  only if check cannot work out a server's port (repeat for more servers)
   --python <path>                        the Python that has coverage.py
   --next-browser-maps                    browser source maps for a "next build" inside the run`;
 
 interface Command {
+  name: 'check' | 'run';
+  allowRemote: boolean;
   testsDir: string;
   runDir: string;
   playwrightArgs: string[];
@@ -36,14 +43,18 @@ function parse(argv: string[]): Command {
         inspect: { type: 'string', multiple: true },
         python: { type: 'string' },
         'next-browser-maps': { type: 'boolean' },
+        'allow-remote': { type: 'boolean' },
       },
     });
   } catch (error) {
     throw new CliError(`${(error as Error).message}\n${USAGE}`, 2);
   }
   const { values, positionals } = parsed;
-  if (positionals.join(' ') !== 'run' || !values.tests) throw new CliError(USAGE, 2);
+  const name = positionals.join(' ');
+  if ((name !== 'run' && name !== 'check') || !values.tests) throw new CliError(USAGE, 2);
   return {
+    name,
+    allowRemote: !!values['allow-remote'],
     testsDir: values.tests,
     runDir: values['run-dir'] ?? defaultRunDir(),
     playwrightArgs: split < 0 ? [] : argv.slice(split + 1),
@@ -99,7 +110,23 @@ async function main(argv: string[]): Promise<number> {
   try {
     if (process.platform === 'win32') throw new CliError('Windows is not supported yet.', 1);
     const command = parse(argv);
-    const result = await runSuite({ ...command, softStop: true, outputToStderr: command.json });
+    const checked = await check(command.testsDir, { ...command, forRun: command.name === 'run' });
+    if (command.name === 'check') {
+      report(checked);
+      if (!command.json) process.stdout.write(describe(checked));
+      return checked.ok ? 0 : 1;
+    }
+    const [problem] = checked.problems;
+    if (problem) throw new CliError(checked.problems.map((p) => p.message).join('\n'), problem.exitCode);
+    // What was typed wins over what was worked out, for the same app or inspector port.
+    const inspect = [
+      ...command.inspect,
+      ...checked.inspect.filter(
+        (found) => !command.inspect.some((i) => i.appPort === found.appPort || i.inspectorPort === found.inspectorPort),
+      ),
+    ];
+    const noPort = new Map(checked.inspectUnresolved.flatMap((u) => (u.inspectorPort ? [[u.inspectorPort, u.reason]] : [])));
+    const result = await runSuite({ ...command, inspect, noPort, softStop: true, outputToStderr: command.json });
     const error = failure(result);
     report({
       ok: !error,

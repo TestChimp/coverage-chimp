@@ -8,5 +8,6 @@ export default defineConfig([
   // It must not fail on an older Node than the CLI itself supports.
   { ...common, entry: { preload: 'src/preload/index.cts' }, format: 'cjs', target: 'node18' },
   { ...common, entry: { reporter: 'src/preload/reporter.cts' }, format: 'cjs', target: 'node18' },
+  { ...common, entry: { listReporter: 'src/preload/listReporter.cts' }, format: 'cjs', target: 'node18' },
   { ...common, entry: { 'esm-hooks': 'src/preload/esm-hooks.mts' }, format: 'esm', outExtension: () => ({ js: '.mjs' }), target: 'node18' },
 ]);

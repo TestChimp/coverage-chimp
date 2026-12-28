@@ -2,7 +2,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
@@ -10,6 +9,7 @@ import { startCollector, type Collector } from './collector.js';
 import { collectorResults, parseEndpoint, type CollectorResult, type Seen } from './collectors.js';
 import { collectPython, readProject, pythonNotes, writePythonSettings, type Project, type PythonSettings } from './deferred.js';
 import { childEnv, SERVER_OPTIONS_VARIABLE, type ServerOptions } from './env.js';
+import { listening } from './listening.js';
 import { userServerId } from './owner.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
 import { forceStopGroup, groupAlive, startTime, stopPlaywright, stopServer } from './processes.js';
@@ -21,6 +21,8 @@ export interface RunOptions {
   playwrightArgs: string[];
   /** The Node server that listens on `appPort` opens its inspector on `inspectorPort`. */
   inspect: { appPort: number; inspectorPort: number }[];
+  /** Why no app port is known for an inspector port, when one was looked for. */
+  noPort?: Map<number, string>;
   /**
    * Stop servers with SIGTERM, and SIGKILL ten seconds later, when a collector only gets its data as the server exits.
    */
@@ -192,6 +194,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       unrecognisedServer: logged(preloadLog, /^\d+ unrecognised-server$/m),
       collectors: collectorResults(project, {
         inspect: options.inspect,
+        noPort: options.noPort,
         busyPorts,
         inspectors: collector.inspectors(),
         userServers,
@@ -245,22 +248,6 @@ async function findUserServers(
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Whether something accepts connections on this port of this machine. */
-async function listening(port: number): Promise<boolean> {
-  const probe = (host: string) =>
-    new Promise<boolean>((resolve) => {
-      const socket = net.connect({ port, host, timeout: 1000 });
-      const done = (answer: boolean) => {
-        socket.destroy();
-        resolve(answer);
-      };
-      socket.on('connect', () => done(true));
-      socket.on('error', () => done(false));
-      socket.on('timeout', () => done(false));
-    });
-  return (await Promise.all([probe('127.0.0.1'), probe('::1')])).includes(true);
-}
 
 /** Cleaning up goes on when one step of it fails. */
 function everyStep(steps: (() => void)[]): void {

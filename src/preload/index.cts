@@ -19,6 +19,7 @@ const settings: Record<string, string> = JSON.parse(process.env[env.SETTINGS_VAR
 /** Where `@testchimp/code-coverage` fetches the JaCoCo tool from when it is not on the machine. */
 const JACOCO_DOWNLOADS = 'https://repo1.maven.org/maven2/org/jacoco/';
 
+const CODE_COVERAGE = /[\\/]@testchimp[\\/]code-coverage[\\/]dist[\\/]index\.cjs$/;
 const PLAYWRIGHT_TEST = /[\\/]node_modules[\\/]playwright[\\/]test\.js$/;
 const TESTCHIMP_RUNTIME = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]runtime\.js$/;
 const TESTCHIMP_REPORTER = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]reporter\.js$/;
@@ -39,6 +40,7 @@ if (runDir) {
     if (inPlaywright) {
       hookEsm();
       refuseDownloads();
+      keepGoOffline();
       servers.handlePlaywright();
       keepPreloadInWorkers();
     }
@@ -80,6 +82,23 @@ function refuseDownloads(): void {
   };
 }
 
+/** The coverage packages run `go tool covdata`, which must not fetch a toolchain or modules. */
+function keepGoOffline(): void {
+  const execFile = childProcess.execFile;
+  childProcess.execFile = function (this: unknown, ...args: any[]) {
+    if (/(^|[\\/])go$/.test(String(args[0])) && args[1]?.[0] === 'tool' && args[1]?.[1] === 'covdata') {
+      const at = typeof args[2] === 'object' && args[2] ? 2 : -1;
+      const options = at > 0 ? args[at] : {};
+      const offline = { ...options, env: { ...(options.env ?? process.env), GOTOOLCHAIN: 'local', GOPROXY: 'off' } };
+      args.splice(2, at > 0 ? 1 : 0, offline);
+    }
+    return execFile.apply(this, args as Parameters<typeof execFile>);
+  } as typeof execFile;
+  // Without it `promisify(execFile)` would no longer give `{ stdout, stderr }`.
+  const custom = Symbol.for('nodejs.util.promisify.custom');
+  (childProcess.execFile as any)[custom] = (execFile as any)[custom];
+}
+
 function hookEsm(): void {
   const { registerHooks, register } = Module as typeof Module & { registerHooks?: typeof Module.registerHooks };
   const main = workerThreads.isMainThread;
@@ -104,7 +123,13 @@ function hookLoad(): void {
   prototype.load = function (this: { exports: any }, filename: string) {
     load.call(this as never, filename);
     this.exports = servers.nextBrowserMaps(filename, this.exports);
-    if (TESTCHIMP_RUNTIME.test(filename)) {
+    if (CODE_COVERAGE.test(filename)) {
+      // It runs `git fetch` for a commit that is not here. Without it the commit is reported as not found.
+      const repo = this.exports.GitRepo.prototype;
+      repo.ensureCommit = function (this: { hasCommit(sha: string): Promise<boolean> }, sha: string) {
+        return this.hasCommit(sha);
+      };
+    } else if (TESTCHIMP_RUNTIME.test(filename)) {
       // A suite that installs TestChimp itself would add every fixture twice and lose most browser coverage.
       if (filename === require.resolve('@testchimp/playwright/runtime')) install = this.exports.installTestChimp;
       this.exports.installTestChimp = this.exports.installTrueCoverage = (test: unknown) => test;
