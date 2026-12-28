@@ -8,7 +8,7 @@ import {
   tempDir, until, withServer, type Toy,
 } from './helpers.ts';
 
-const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results'];
+const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results', 'python', 'tmp'];
 
 function assertNoRawData(toy: Toy): void {
   for (const name of RAW) assert.ok(!fs.existsSync(path.join(toy.runDir, name)), `${name} is left behind`);
@@ -91,10 +91,11 @@ async function runWithJavaComponent(cachedJar?: string) {
 test('a Java component with no JaCoCo jar is not measured, and nothing is downloaded or written to home', async () => {
   const { toy, home, result, spied } = await runWithJavaComponent();
   const json = JSON.parse(result.stdout);
-  assert.equal(json.notMeasured.length, 1, result.stdout);
-  assert.equal(json.notMeasured[0].component, 'java');
-  assert.match(json.notMeasured[0].reason, /does not download/);
-  assert.match(result.stderr, /java was not measured/);
+  const notMeasured = json.collectors.filter((c: any) => c.status !== 'measured');
+  assert.equal(notMeasured.length, 1, result.stdout);
+  assert.equal(notMeasured[0].component, 'java');
+  assert.match(notMeasured[0].reason, /does not download/);
+  assert.match(result.stderr, /java \(jacoco-tcp\) was not measured/);
   const hosts = spied().flatMap((line) => (line.host ? [line.host] : []));
   for (const host of hosts) assert.ok(['127.0.0.1', 'localhost', '::1'].includes(host), `connected to ${host}`);
   const statuses = Object.fromEntries(
