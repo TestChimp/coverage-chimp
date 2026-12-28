@@ -436,3 +436,18 @@ test('Go tools run by Playwright cannot fetch, and promisify(execFile) still wor
   await new Promise((resolve) => child.on('close', resolve));
   assert.deepEqual(out.trim().split('\n').sort(), ['both', 'local off']);
 });
+
+test('mocks in a helper that most test files import are said too', async () => {
+  const toy = await makeToy('toy-cjs');
+  fs.rmSync(path.join(toy.dir, 'tests', 'toy.spec.js'));
+  write(toy, 'helpers/mock.js', "exports.mock = (page) => page.route('**/api/**', (r) => r.fulfill({}));\n");
+  for (const name of ['a', 'b']) {
+    write(toy, `tests/${name}.spec.js`, `const { test } = require('@playwright/test');
+      const { mock } = require('../helpers/mock');
+      test('${name}', async ({ page }) => mock(page));\n`);
+  }
+  commit(toy);
+  const { json } = await check(toy);
+  assert.deepEqual(json.mocking, { testFiles: 2, testFilesMocking: 0, testFilesImportingMocks: 2, mostTestFilesMock: false });
+  assert.ok(json.warnings.some((w: string) => /import a helper that does/.test(w)), JSON.stringify(json.warnings));
+});

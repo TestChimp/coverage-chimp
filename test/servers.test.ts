@@ -242,11 +242,14 @@ test('an app that was already running is reported as not measured, with the reas
   }
 });
 
-test('a server without --inspect is not measured, and the reason says what to pass', async () => {
+test('a server whose app port cannot be worked out is not measured, and the reason says what to pass', async () => {
   const toy = await makeToy('toy-webserver');
+  // A frontend dev server only, so nothing the config starts runs the backend.
+  edit(path.join(toy.dir, 'playwright.config.js'), 'exec node server/index.cjs', ': vite && exec node server/index.cjs');
+  commit(toy);
   const result = await run(toy);
   assert.equal(result.code, 0, result.stderr);
-  assertNotMeasured(result, 'server/node-inspector', /--inspect/);
+  assertNotMeasured(result, 'server/node-inspector', /No webServer entry.*--inspect <app port>:\d+/);
 });
 
 test('a webServer start we do not recognise is an error, not a run with real settings reported as fine', async () => {

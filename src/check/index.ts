@@ -106,7 +106,7 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
   if (playwright && !loaded) {
     problems.push({
       kind: 'config',
-      message: `Playwright could not read the project's config, so nothing can be checked or run. It said: ${errors[0] ?? 'nothing'}`,
+      message: `Playwright could not read the project's config, so nothing can be checked or run. It said: ${errors[0] || 'nothing'}`,
       exitCode: 1,
     });
   } else if (errors.length) {
@@ -220,6 +220,11 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
       'Most test files mock the API. Mocked requests never reach your server, so server coverage will be low for ' +
         'much of what these tests do.',
     );
+  } else if (code?.mocking && mocksThroughHelpers(code.mocking)) {
+    warnings.push(
+      'Most test files mock the API or import a helper that does. Mocked requests never reach your server, so server ' +
+        'coverage may be low for much of what these tests do.',
+    );
   }
 
   const has = (type: string) => components.some((c) => c.collectors.includes(type));
@@ -267,6 +272,9 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
     java: java ?? null,
   };
 }
+
+const mocksThroughHelpers = (m: NonNullable<CheckResult['mocking']>) =>
+  (m.testFilesMocking + m.testFilesImportingMocks) * 2 > m.testFiles;
 
 /** Apps already running on a base URL's port whose one process also has an inspector of the config. */
 async function runningApps(config: ConfigCheck['config'], basePorts: number[]): Promise<Map<number, number>> {

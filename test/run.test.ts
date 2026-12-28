@@ -115,7 +115,14 @@ function fakeProject(version: string): { dir: string; runDir: string } {
   const pkg = path.join(dir, 'node_modules', '@playwright', 'test');
   fs.mkdirSync(pkg, { recursive: true });
   fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@playwright/test', version }));
-  fs.writeFileSync(path.join(pkg, 'cli.js'), 'console.log("3 passed");\n');
+  // It answers `--list` as far as `run` needs, and otherwise only claims that tests passed.
+  const list = { configFile: path.join(dir, 'playwright.config.js'), projects: [], webServers: [], files: [], tests: 3, errors: [] };
+  fs.writeFileSync(
+    path.join(pkg, 'cli.js'),
+    `const file = process.env.COVERAGE_CHIMP_LIST_FILE;
+     if (file) require('fs').writeFileSync(file, ${JSON.stringify(JSON.stringify(list))});
+     console.log("3 passed");\n`,
+  );
   return { dir, runDir: path.join(base, 'run') };
 }
 
