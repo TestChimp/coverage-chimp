@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { CliError } from './errors.js';
+import { runSuite, type RunResult } from './run/lifecycle.js';
+
+const USAGE = `Usage: coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]`;
+
+interface Command {
+  testsDir: string;
+  runDir: string;
+  playwrightArgs: string[];
+  json: boolean;
+}
+
+function parse(argv: string[]): Command {
+  const split = argv.indexOf('--');
+  const own = split < 0 ? argv : argv.slice(0, split);
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: own,
+      allowPositionals: true,
+      options: { tests: { type: 'string' }, 'run-dir': { type: 'string' }, json: { type: 'boolean' } },
+    });
+  } catch (error) {
+    throw new CliError(`${(error as Error).message}\n${USAGE}`, 2);
+  }
+  const { values, positionals } = parsed;
+  if (positionals.join(' ') !== 'run' || !values.tests) throw new CliError(USAGE, 2);
+  return {
+    testsDir: values.tests,
+    runDir: values['run-dir'] ?? defaultRunDir(),
+    playwrightArgs: split < 0 ? [] : argv.slice(split + 1),
+    json: !!values.json,
+  };
+}
+
+function defaultRunDir(): string {
+  const time = new Date().toISOString().replace(/[:.]/g, '-');
+  return path.join(os.homedir(), '.coverage-chimp', 'runs', `${time}-${randomBytes(3).toString('hex')}`);
+}
+
+/** Why a finished run has nothing to report, if so. */
+function nothingMeasured(result: RunResult): string | undefined {
+  if (!result.wrapped) {
+    return 'Nothing was measured: our hooks did not load into any test. Check the Playwright output above.';
+  }
+  if (fs.statSync(result.collectorLog).size === 0) {
+    return 'Nothing was measured: the tests ran but sent us no results. Check the Playwright output above.';
+  }
+  return undefined;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const split = argv.indexOf('--');
+  const json = (split < 0 ? argv : argv.slice(0, split)).includes('--json');
+  const report = (value: object) => {
+    if (json) process.stdout.write(`${JSON.stringify(value)}\n`);
+  };
+  try {
+    if (process.platform === 'win32') throw new CliError('Windows is not supported yet.', 1);
+    const command = parse(argv);
+    const result = await runSuite({ ...command, inspect: [], outputToStderr: command.json });
+    const error = result.interrupted ? 'The run was interrupted.' : nothingMeasured(result);
+    report({
+      ok: !error,
+      ...(error && { error }),
+      runDir: path.resolve(command.runDir),
+      batchId: result.batchId,
+      playwrightExitCode: result.exitCode,
+      interrupted: result.interrupted,
+      wrapped: result.wrapped,
+      collectorLog: result.collectorLog,
+    });
+    process.stderr.write(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
+    if (result.interrupted) return 130;
+    return error ? 1 : 0;
+  } catch (error) {
+    const known = error instanceof CliError;
+    const message = known ? error.message : `Could not run: ${(error as Error).message}`;
+    report({ ok: false, error: message });
+    process.stderr.write(`${message}\n`);
+    return known ? error.exitCode : 1;
+  }
+}
+
+process.exitCode = await main(process.argv.slice(2));

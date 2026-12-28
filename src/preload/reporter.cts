@@ -1,0 +1,8 @@
+/**
+ * The reporter added beside the project's own. The preload switches off every load of TestChimp's reporter, so that
+ * one listed by the suite stays silent, and keeps ours here.
+ */
+require('@testchimp/playwright/reporter');
+
+const ours = (globalThis as any)[Symbol.for('coverage-chimp.reporter')];
+module.exports = ours?.default ?? ours?.TestChimpReporter ?? ours;

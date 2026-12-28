@@ -1,0 +1,32 @@
+{
+  "name": "coverage-chimp",
+  "version": "0.1.0",
+  "description": "Run your existing Playwright suite and get a coverage report, without changing your repo.",
+  "type": "module",
+  "bin": {
+    "coverage-chimp": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test:setup": "npm ci --prefix test/playwrights/latest && npm ci --prefix test/playwrights/v140",
+    "test": "npm run build && npm run typecheck && node --experimental-strip-types --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "@testchimp/cli": "2.10.2",
+    "@testchimp/code-coverage": "0.5.1",
+    "@testchimp/playwright": "1.3.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "tsup": "9.0.0",
+    "typescript": "5.9.3"
+  }
+}
