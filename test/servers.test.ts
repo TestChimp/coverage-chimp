@@ -357,20 +357,32 @@ test('the second Ctrl+C does not wait for a server that will not stop', async ()
   await until('the server to end', () => !alive(python), 5);
 });
 
-test("Next.js standalone output is mapped to the repo, in memory only", async () => {
+test('a Next.js standalone build is mapped to the repo', async () => {
   const toy = await makeToy('toy-webserver');
+  // As `next build` leaves it: the source map is beside the chunk in `.next`, and only the chunk is copied.
+  fs.writeFileSync(
+    path.join(toy.dir, 'build.cjs'),
+    `const fs = require('node:fs');
+     const source = fs.readFileSync('server/index.cjs', 'utf8');
+     fs.mkdirSync('.next/server', { recursive: true });
+     fs.mkdirSync('.next/standalone/.next/server', { recursive: true });
+     const mappings = source.split('\\n').map((_, i) => (i ? 'AACA' : 'AAAA')).join(';');
+     const map = { version: 3, sources: ['../../server/index.cjs'], names: [], mappings };
+     fs.writeFileSync('.next/server/index.cjs.map', JSON.stringify(map));
+     fs.writeFileSync('.next/server/index.cjs', source + '\\n//# sourceMapping' + 'URL=index.cjs.map\\n');
+     fs.copyFileSync('.next/server/index.cjs', '.next/standalone/.next/server/index.cjs');
+     fs.cpSync('web', '.next/standalone/.next/web', { recursive: true });`,
+  );
   edit(
     path.join(toy.dir, 'playwright.config.js'),
     'exec node server/index.cjs',
-    'mkdir -p .next/standalone && cp -r server web .next/standalone/ && exec node .next/standalone/server/index.cjs',
+    'node build.cjs && exec node .next/standalone/.next/server/index.cjs',
   );
   fs.appendFileSync(path.join(toy.dir, '.gitignore'), '.next\n');
   commit(toy);
-  const before = fs.readFileSync(path.join(toy.dir, '.testchimp', 'coverage.json'), 'utf8');
   const result = await run(toy, inspect(toy));
   assertMeasured(result, 'server/node-inspector');
   await assertSameFunctions(toy, ['hello'], ['never']);
-  assert.equal(fs.readFileSync(path.join(toy.dir, '.testchimp', 'coverage.json'), 'utf8'), before);
 });
 
 /** A stand-in for Next.js: its build reads the default config the way the real one does. */

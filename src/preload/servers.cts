@@ -316,7 +316,6 @@ async function readServerCoverage(): Promise<void> {
 
 /**
  * Changes to `.testchimp/coverage.json` as the reporter reads it. The file is never written.
- * - Next.js `output: 'standalone'` runs from a copy of the build, so map it back to the repo.
  * - coverage.py data goes to the run folder.
  * - Collectors we do not support are left out, so that nothing touches their folders.
  */
@@ -326,16 +325,12 @@ function redirectConfig(): void {
     const content = (read as any).call(this, file, ...rest);
     if (!/[\\/]\.testchimp[\\/]coverage\.json$/.test(String(file))) return content;
     try {
-      const root = path.dirname(path.dirname(String(file)));
-      const standalone = path.join(root, '.next', 'standalone');
       const config = JSON.parse(String(content));
       for (const component of config.components) {
         // The reporter deletes old data files of collectors it expects to fill. We cannot fill these.
         component.collectors = (component.collectors ?? []).filter((c: any) => !collectors.isUnsupported(c));
         for (const collector of component.collectors) {
-          if (collector.type === 'node-inspector' && fs.existsSync(standalone)) {
-            collector.pathMap = { [standalone]: '.', ...collector.pathMap };
-          } else if (collector.type === 'coverage-py' && !collector.container && options.pythonDataDir) {
+          if (collector.type === 'coverage-py' && !collector.container && options.pythonDataDir) {
             collector.dataDir = options.pythonDataDir;
           }
         }

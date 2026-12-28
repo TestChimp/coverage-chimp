@@ -1,5 +1,5 @@
 /**
- * Places in the tests where browser code and API calls may go unrecorded. `@testchimp/playwright` 1.3.0 records through
+ * Places in the tests where browser code and API calls may go unrecorded. `@testchimp/playwright` 1.3.1 records through
  * the `page` fixture, so pages a test makes itself are missed. A later version may close some of these gaps: this file
  * is the one list of them.
  */

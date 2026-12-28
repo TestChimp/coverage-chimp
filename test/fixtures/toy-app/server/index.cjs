@@ -30,9 +30,7 @@ function bundle() {
     mappings: src.split('\n').map((_, i) => (i ? 'AACA' : 'AAAA')).join(';'),
   };
   const encoded = Buffer.from(JSON.stringify(map)).toString('base64');
-  // Built in two parts: @testchimp/code-coverage 0.5.1 takes the whole line in one string for this file's own map.
-  const marker = 'sourceMapping' + 'URL=';
-  return `${src}\n//# ${marker}data:application/json;base64,${encoded}`;
+  return `${src}\n//# sourceMappingURL=data:application/json;base64,${encoded}`;
 }
 
 const server = http.createServer((req, res) => {
