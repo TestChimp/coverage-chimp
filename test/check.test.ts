@@ -451,3 +451,92 @@ test('mocks in a helper that most test files import are said too', async () => {
   assert.deepEqual(json.mocking, { testFiles: 2, testFilesMocking: 0, testFilesImportingMocks: 2, mostTestFilesMock: false });
   assert.ok(json.warnings.some((w: string) => /import a helper that does/.test(w)), JSON.stringify(json.warnings));
 });
+
+const RAN = "test('ran', () => require('fs').writeFileSync(process.env.TOY_OUT + '/ran', ''));\n";
+
+test('a remote baseURL set with test.use stops run unless --allow-remote, in a test file or a helper', async () => {
+  const toy = await makeToy('toy-cjs');
+  write(toy, 'tests/toy.spec.js', `const { test } = require('@playwright/test');
+require('../helpers/env');
+test.use({ baseURL: 'https://user:hunter2@staging.example.com/app?key=abc' });
+${RAN}`);
+  write(toy, 'helpers/env.js', "exports.live = (test) => test.use({\n  baseURL: `https://live.example.com`,\n});\n");
+  commit(toy);
+  const result = await check(toy);
+  assert.equal(result.code, 1, result.stdout);
+  assert.equal(result.json.remoteBaseUrl, true);
+  const message = result.json.problems.find((p: any) => p.kind === 'remote-base-url').message;
+  assert.match(message, /staging\.example\.com\S* \(tests\/toy\.spec\.js:3\)/);
+  assert.match(message, /live\.example\.com \(helpers\/env\.js:2\)/);
+  assert.doesNotMatch(result.stdout, /hunter2|key=abc/);
+  const refused = await runToy(toy);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /--allow-remote/);
+  assert.doesNotMatch(refused.stderr, /hunter2|key=abc/);
+  assert.deepEqual(fs.readdirSync(toy.out), []);
+  assert.equal((await check(toy, ['--allow-remote'])).json.ok, true);
+  await runToy(toy, ['--allow-remote']);
+  assert.ok(fs.existsSync(path.join(toy.out, 'ran')));
+});
+
+test('a baseURL in test.use that is not written out is a warning with its file and line', async () => {
+  const toy = await makeToy('toy-cjs');
+  write(toy, 'tests/toy.spec.js', `const { test } = require('@playwright/test');
+const baseURL = process.env.SOMEWHERE;
+test.describe('a', () => {
+  test.use({ baseURL });
+});
+test.describe('b', () => {
+  test.use({ baseURL: process.env.OTHER ?? 'https://example.com' });
+});
+test.describe('c', () => {
+  test.use({ baseURL: 'http://127.0.0.1:3000' });
+});
+${RAN}`);
+  commit(toy);
+  const result = await check(toy);
+  assert.equal(result.code, 0, result.stdout);
+  const said = result.json.warnings.join('\n');
+  assert.match(said, /tests\/toy\.spec\.js:4/);
+  assert.match(said, /tests\/toy\.spec\.js:7/);
+  assert.doesNotMatch(said, /toy\.spec\.js:10/);
+  assert.match((await runToy(toy)).stderr, /tests\/toy\.spec\.js:4/);
+});
+
+test('other hosts in goto and request calls are warned about and do not stop run', async () => {
+  const toy = await makeToy('toy-cjs');
+  write(toy, 'tests/toy.spec.js', `const { test } = require('@playwright/test');
+require('../helpers/login');
+test.skip('away', async ({ page, request, playwright }) => {
+  await page.goto('https://login.example.com/?token=abcdef');
+  await request.post(\`https://api.example.com/v1/\${1}\`);
+  const api = await playwright.request.newContext({ baseURL: 'https://other.example.com' });
+  await api.get('https://fourth.example.com/x');
+  await page.goto('http://localhost:3000/');
+  await page.goto('/relative');
+  new Map().get('https://not-a-request.example.com');
+});
+${RAN}`);
+  write(toy, 'helpers/login.js', "exports.login = (page) => page.goto('https://sso.example.com/' + 'x');\n");
+  // Named like a test, and Playwright does not list it, so it is not run.
+  write(toy, 'tests/old.spec.js', "// test.use\nconst x = (test) => test.use({ baseURL: 'https://old.example.com' });\n");
+  commit(toy);
+  const result = await check(toy);
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.json.remoteBaseUrl, false);
+  assert.deepEqual(
+    result.json.otherHosts.map((h: any) => `${h.host} ${h.file}:${h.line}`),
+    [
+      'sso.example.com helpers/login.js:1',
+      'login.example.com tests/toy.spec.js:4',
+      'api.example.com tests/toy.spec.js:5',
+      'other.example.com tests/toy.spec.js:6',
+      'fourth.example.com tests/toy.spec.js:7',
+    ],
+  );
+  assert.doesNotMatch(result.stdout, /abcdef/);
+  const run = await runToy(toy);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stderr, /login\.example\.com \(tests\/toy\.spec\.js:4\)/);
+  assert.ok(fs.existsSync(path.join(toy.out, 'ran')));
+});

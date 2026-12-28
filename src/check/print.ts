@@ -10,7 +10,7 @@ export function describe(r: CheckResult): string {
   lines.push(`Tests: ${r.tests.count ?? 'unknown'} in ${r.tests.files ?? 'unknown'} files, retries ${r.retries ?? 'unknown'}, workers ${r.workers ?? 'unknown'}`);
   for (const s of r.webServers) lines.push(`Web server: ${s.command} (port ${s.port ?? 'unknown'}${s.running ? ', already running' : ''})`);
   if (!r.webServers.length) lines.push('Web server: none in the config');
-  for (const u of r.baseUrls) lines.push(`URL: ${u.url}${u.local ? '' : ' (not this machine)'}`);
+  for (const u of r.baseUrls) lines.push(`URL: ${u.url}${u.local ? '' : ' (not this machine)'}${u.file ? `, set in ${u.file}:${u.line}` : ''}`);
   say(
     'Coverage config',
     r.coverageConfig.valid

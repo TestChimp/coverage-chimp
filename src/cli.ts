@@ -116,6 +116,7 @@ async function main(argv: string[]): Promise<number> {
       if (!command.json) process.stdout.write(describe(checked));
       return checked.ok ? 0 : 1;
     }
+    for (const warning of checked.urlWarnings) process.stderr.write(`${warning}\n`);
     const [problem] = checked.problems;
     if (problem) throw new CliError(checked.problems.map((p) => p.message).join('\n'), problem.exitCode);
     // What was typed wins over what was worked out, for the same app or inspector port.
@@ -137,6 +138,7 @@ async function main(argv: string[]): Promise<number> {
       interrupted: result.interrupted,
       wrapped: result.wrapped,
       collectors: result.collectors,
+      warnings: checked.urlWarnings,
       // The log is gone by now unless it was asked for.
       ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });

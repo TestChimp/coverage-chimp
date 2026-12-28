@@ -20,13 +20,14 @@ import { checkPython, COVERAGE_WITH_START_HOOK, type PythonCheck } from './pytho
 import { redact } from './redact.js';
 import { eachCall } from './syntax.js';
 import { readSuite, type Suite } from './testFiles.js';
+import { MAY_HAVE_URLS, urlFinder } from './testUrls.js';
 import { isLocalAddress, portOf } from './urls.js';
 
 export interface CheckOptions {
   playwrightArgs?: string[];
   allowRemote?: boolean;
   python?: string;
-  /** Only what decides whether and how `run` goes ahead. The test code is not read. */
+  /** Only what decides whether and how `run` goes ahead. Of the test code only its addresses are read. */
   forRun?: boolean;
 }
 
@@ -60,8 +61,13 @@ export interface CheckResult {
     /** Something already listens on its port. */
     running: boolean;
   }[];
-  baseUrls: { url: string; local: boolean }[];
+  /** From the config, and with a file and line those that `test.use` sets to another machine. */
+  baseUrls: { url: string; local: boolean; file?: string; line?: number }[];
   remoteBaseUrl: boolean;
+  /** Hosts other than this machine that the tests name in `goto` and request calls. */
+  otherHosts: { host: string; file: string; line: number; via: 'goto' | 'request' }[];
+  /** The warnings about addresses in the test code, which `run` says too. */
+  urlWarnings: string[];
   coverageConfig: Omit<ConfigCheck, 'config'>;
   inspect: InspectPlan['inspect'];
   inspectUnresolved: InspectPlan['unresolved'];
@@ -152,18 +158,6 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
         'If a variable names it, set it here as you do when running the tests.',
     );
   }
-  const baseUrls = [...urls].sort().map((url) => ({ url: redact(url), local: isLocalAddress(url) }));
-  const remote = baseUrls.filter((u) => !u.local);
-  if (remote.length && !options.allowRemote) {
-    problems.push({
-      kind: 'remote-base-url',
-      message:
-        `The tests run against ${remote.map((u) => u.url).join(', ')}, which is not this machine. Code there cannot be ` +
-        'measured and the tests would act on it. Point the base URL at a local app, or pass --allow-remote to run anyway.',
-      exitCode: 1,
-    });
-  }
-
   const usableConfig = problems.some((p) => p.kind === 'coverage-config') ? undefined : config;
   const plan = planInspectors(usableConfig, repoRoot, servers, basePorts, await runningApps(usableConfig, basePorts));
   for (const { reason } of plan.unresolved) warnings.push(reason);
@@ -207,13 +201,28 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
   }
   if (state.shallow) warnings.push('This is a shallow clone, so comparing with earlier commits or releases may not be possible.');
 
+  const suite = readSuite(repoRoot, testDirs.length ? testDirs : [dir], configDir, listed.files ?? []);
+  const addresses = await readAddresses(suite, relative);
+  const baseUrls: CheckResult['baseUrls'] = [
+    ...[...urls].sort().map((url) => ({ url: redact(url), local: isLocalAddress(url) })),
+    ...addresses.baseUrls,
+  ];
+  const remote = baseUrls.filter((u) => !u.local);
+  if (remote.length && !options.allowRemote) {
+    const named = remote.slice(0, 10).map((u) => (u.file ? `${u.url} (${u.file}:${u.line})` : u.url));
+    problems.push({
+      kind: 'remote-base-url',
+      message:
+        `The tests run against ${named.join(', ')}, which is not this machine. Code there cannot be ` +
+        'measured and the tests would act on it. Point the base URL at a local app, or pass --allow-remote to run anyway.',
+      exitCode: 1,
+    });
+  }
+  warnings.push(...addresses.warnings);
+
   const code = options.forRun
     ? undefined
-    : await readTestCode(
-        readSuite(repoRoot, testDirs.length ? testDirs : [dir], configDir, listed.files ?? []),
-        relative,
-        new Set((listed.globalSetup ?? []).map((f) => fs.realpathSync(f))),
-      );
+    : await readTestCode(suite, relative, new Set((listed.globalSetup ?? []).map((f) => fs.realpathSync(f))));
   if (code?.cut) warnings.push('There are too many files in the test folders, and not all were read.');
   if (code?.mocking?.mostTestFilesMock) {
     warnings.push(
@@ -253,6 +262,8 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
     webServers,
     baseUrls,
     remoteBaseUrl: remote.length > 0,
+    otherHosts: addresses.otherHosts.slice(0, SHOWN),
+    urlWarnings: addresses.warnings,
     coverageConfig,
     inspect: plan.inspect,
     inspectUnresolved: plan.unresolved,
@@ -321,6 +332,48 @@ function pythonWarnings({ interpreter, foundIn, coverageVersion, startHook }: Py
   return startHook
     ? []
     : [`${whose} has coverage.py ${coverageVersion}, which cannot start measuring a server by itself. It needs ${need}.`];
+}
+
+/** Addresses in the files that run, which decide whether `run` goes ahead and what it warns about. */
+async function readAddresses({ files }: Suite, relative: (file: string) => string) {
+  const baseUrls: CheckResult['baseUrls'] = [];
+  const unknown: string[] = [];
+  const otherHosts: CheckResult['otherHosts'] = [];
+  for (const { path: file, text, unrun } of files) {
+    if (unrun || !MAY_HAVE_URLS.test(text)) continue;
+    const name = relative(file);
+    const find = urlFinder();
+    await eachCall(file, text, (call) => {
+      const found = find(call);
+      if (!found) return;
+      const { line } = found;
+      if (found.kind === 'base-url') baseUrls.push({ url: found.url, local: false, file: name, line });
+      else if (found.kind === 'base-url-unknown') unknown.push(`${name}:${line}`);
+      else otherHosts.push({ host: found.host, file: name, line, via: found.via });
+    });
+  }
+  const byPlace = (a: { file?: string; line?: number }, b: { file?: string; line?: number }) =>
+    a.file!.localeCompare(b.file!) || a.line! - b.line!;
+  baseUrls.sort(byPlace);
+  otherHosts.sort(byPlace);
+
+  const more = (all: unknown[]) => (all.length > 20 ? ` and ${all.length - 20} more places` : '');
+  const warnings = unknown
+    .slice(0, 20)
+    .map(
+      (place) =>
+        `${place} sets baseURL with test.use to a value that is not written out, so it is not known whether those ` +
+        'tests run against this machine.',
+    );
+  if (unknown.length > 20) warnings.push(`So do ${unknown.length - 20} more places.`);
+  if (otherHosts.length) {
+    const places = otherHosts.slice(0, 20).map((h) => `${h.host} (${h.file}:${h.line})`);
+    warnings.push(
+      `The tests also open or call addresses that are not this machine: ${places.join(', ')}${more(otherHosts)}. ` +
+        'This may be meant, such as the login page of another company. Code there is not measured.',
+    );
+  }
+  return { baseUrls, otherHosts, warnings };
 }
 
 /** `setup` files run outside any test, so their pages are no gap. */

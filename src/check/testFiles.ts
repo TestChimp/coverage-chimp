@@ -10,6 +10,8 @@ export interface SuiteFile {
   text: string;
   /** A file with tests in it, and not a helper of one. */
   isTest: boolean;
+  /** Named like a test, but Playwright did not list it and no suite file imports it, so it does not run. */
+  unrun: boolean;
   /** Other suite files it imports. */
   imports: string[];
 }
@@ -86,7 +88,11 @@ export function readSuite(root: string, testDirs: string[], configDir: string, l
       const added = target && add(target, false);
       return added ? [added] : [];
     });
-    files.push({ path: file, text, isTest, imports });
+    files.push({ path: file, text, isTest, unrun: false, imports });
+  }
+  const imported = new Set(files.flatMap((f) => f.imports));
+  for (const file of files) {
+    file.unrun = !!listed.length && !file.isTest && TEST_NAME.test(file.path) && !imported.has(file.path);
   }
   files.sort((a, b) => (a.path < b.path ? -1 : 1));
   return { files, cut };
