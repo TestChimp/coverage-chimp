@@ -40,6 +40,10 @@ export interface Evidence {
   pythonCutShort?: 'killed' | 'running' | 'unsaved';
   /** Our hook noted at least one Python process, so there is something to vouch for the data. */
   pythonHooked?: boolean;
+  /** Components that a Python process without our hook may have served. */
+  pythonUnhooked?: Set<string>;
+  /** Components that no hooked Python process can be tied to, when there is more than one. */
+  pythonUntied?: Set<string>;
   /** What `coverage collect` said, by component. */
   problems: Map<string, string>;
   jacocoRefused: boolean;
@@ -56,6 +60,14 @@ const NO_PYTHON_DATA =
 const NO_HOOK =
   'No Python process of the server loaded our hook, so its data cannot be shown to be complete. The hook needs ' +
   'coverage.py 7.13 or newer, and a command that does not use python -I, -E or -S or replace PYTHONPATH in a script.';
+
+const UNHOOKED_SERVER =
+  'A Python process of a webServer ran without our hook, for example with python -I, -E or -S, and it may be the server ' +
+  'of this component. The data cannot be shown to be complete.';
+
+const UNTIED =
+  'It cannot be shown that the server of this component loaded our hook: no Python process with the hook ran code of ' +
+  'this component and of no other.';
 
 const LOOPBACK: Record<string, string[]> = {
   '127.0.0.1': ['127.0.0.1'],
@@ -112,6 +124,8 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
       if (collector.type === 'node-inspector') return whyNotOurs(collector.endpoints, evidence);
       if (!python) return undefined;
       if (!evidence.pythonHooked) return NO_HOOK;
+      if (evidence.pythonUnhooked?.has(component)) return UNHOOKED_SERVER;
+      if (evidence.pythonUntied?.has(component)) return UNTIED;
       return evidence.serverCodeRan.has(component)
         ? undefined
         : 'The server ran none of the code under its sourceRoots. Check that it runs from this repo.';

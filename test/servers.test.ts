@@ -133,6 +133,36 @@ async function addPython(
   commit(toy);
 }
 
+/**
+ * A second Python server on its own port, after `addPython`. `file` decides which component it belongs to, `flags` go to
+ * its Python.
+ */
+async function addSecondPython(toy: Toy, file: string, flags = ''): Promise<void> {
+  const port = await freePort();
+  toy.env.PY2_PORT = String(port);
+  fs.mkdirSync(path.join(toy.dir, path.dirname(file)), { recursive: true });
+  const source = PYTHON_SERVER.replaceAll('PY_PORT', 'PY2_PORT').replace('/py.pid', '/py2.pid');
+  fs.writeFileSync(path.join(toy.dir, file), source.replace('def used():', 'def used_second():').replace('used() if', 'used_second() if'));
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'py2.spec.js'),
+    `const { test, expect } = require('@playwright/test');
+     test('second python', async ({ request }) => {
+       expect((await request.get('http://127.0.0.1:${port}/api/used')).status()).toBe(200);
+     });`,
+  );
+  const command = `"$TOY_PYTHON" ${flags} ${file}`;
+  addWebServer(toy, `{ command: ${JSON.stringify(command)}, url: 'http://127.0.0.1:${port}', reuseExistingServer: false }`);
+  commit(toy);
+}
+
+const addSecondComponent = (toy: Toy) =>
+  addComponent(toy, {
+    name: 'second',
+    language: 'python',
+    sourceRoots: ['py2'],
+    collectors: [{ type: 'coverage-py', dataDir: '.testchimp/coverage-py', buildSha: { from: 'head' } }],
+  });
+
 const inspect = (toy: Toy) => ['--inspect', `${toy.env.APP_PORT}:${toy.env.INSPECTOR_PORT}`];
 
 function startRun(toy: Toy, extra: string[] = []) {
@@ -793,4 +823,52 @@ test("the hook's folder outside the run folder is deleted with the raw data", as
   fs.mkdirSync(toy.env.TMPDIR);
   assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py');
   assert.deepEqual(fs.readdirSync(toy.env.TMPDIR).filter((name) => name.startsWith('coverage-chimp-')), []);
+});
+
+test('two Python servers with our hook are both measured, each as its own component', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  addSecondComponent(toy);
+  await addSecondPython(toy, 'py2/server.py');
+  assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py', 'second/coverage-py');
+});
+
+// `coverage run` still writes data under -I, so only the hook tells that this server is not vouched for.
+test('a Python server without our hook is not measured on the proof of another one', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  addSecondComponent(toy);
+  await addSecondPython(toy, 'py2/server.py', '-I -m coverage run');
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'py/coverage-py');
+  assertNotMeasured(result, 'second/coverage-py', /hook/);
+});
+
+test('a component with two Python servers is not measured when one of them has no hook', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  await addSecondPython(toy, 'py/second.py', '-I');
+  assertNotMeasured(await run(toy, inspect(toy)), 'py/coverage-py', /hook/);
+});
+
+test('code that another hooked server imports does not prove the server it belongs to', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  addSecondComponent(toy);
+  await addSecondPython(toy, 'py2/server.py', '-I -m coverage run');
+  fs.writeFileSync(path.join(toy.dir, 'py2', 'shared.py'), 'VALUE = 1\n');
+  toy.env.PYTHONDONTWRITEBYTECODE = '1';
+  const first = path.join(toy.dir, 'py', 'server.py');
+  edit(first, 'def used():', 'import sys\nsys.path.insert(0, "py2")\nimport shared\n\ndef used():');
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assertNotMeasured(result, 'second/coverage-py', /hook/);
+});
+
+test('two servers started with coverage run are tied to their components too', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy, { command: '"$TOY_PYTHON" -m coverage run py/server.py' });
+  addSecondComponent(toy);
+  await addSecondPython(toy, 'py2/server.py', '-m coverage run');
+  assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py', 'second/coverage-py');
 });

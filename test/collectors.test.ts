@@ -62,3 +62,11 @@ test('a node server is measured only when the process that was read is the one t
   const twice = [...served.inspectors, { appPort: 3000, inspectorPort: 9229, opened: true, id: 'second' }];
   assert.match(only({ inspectors: twice }).reason!, /restarted/);
 });
+
+test('a Python result is not measured when a server without the hook, or no tie, leaves it in doubt', () => {
+  const ran = { ...evidence, serverCodeRan: new Set(['py']) };
+  const only = (change: Partial<Evidence>) => collectorResults(project, { ...ran, ...change })[2]!;
+  assert.match(only({ pythonUnhooked: new Set(['py']) }).reason!, /without our hook/);
+  assert.match(only({ pythonUntied: new Set(['py']) }).reason!, /of no other/);
+  assert.equal(only({ pythonUnhooked: new Set(['other']), pythonUntied: new Set() }).status, 'measured');
+});

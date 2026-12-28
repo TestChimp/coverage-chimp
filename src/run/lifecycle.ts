@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
 import { startCollector, type Collector } from './collector.js';
 import { collectorResults, parseEndpoint, type CollectorResult, type Seen } from './collectors.js';
-import { collectPython, readProject, pythonNotes, writePythonSettings, type Project, type PythonSettings } from './deferred.js';
+import { collectPython, readProject, pythonDoubts, pythonNotes, writePythonSettings, type Project, type PythonSettings } from './deferred.js';
 import { childEnv, SERVER_OPTIONS_VARIABLE, type ServerOptions } from './env.js';
 import { listening } from './listening.js';
 import { userServerId } from './owner.js';
@@ -185,6 +185,13 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
         ? await collectPython({ run, project, settings: python, signal: interrupt.signal })
         : new Map<string, string>();
 
+    const pythonSeen = matches(preloadLog, /^\d+ python (\{.*\})$/gm).map(([, json]) => JSON.parse(json!));
+    const doubts = project && python ? pythonDoubts(project, python, pythonSeen) : undefined;
+    // Without a list of processes, one without our hook could not be seen.
+    if (doubts && logged(preloadLog, /^\d+ python-unlisted$/m)) {
+      for (const { name } of project!.config.components) doubts.unhooked.add(name);
+    }
+
     const result: RunResult = {
       ...end,
       interrupted: !!interrupted,
@@ -204,7 +211,9 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
         closed: collector.closed(),
         serverCodeRan: collector.serverCodeRan(),
         pythonCutShort,
-        pythonHooked: !!notes?.started,
+        pythonHooked: !!notes?.hooked.size,
+        pythonUnhooked: doubts?.unhooked,
+        pythonUntied: doubts?.untied,
         problems,
         jacocoRefused: logged(preloadLog, /^\d+ refused download /m),
       }),

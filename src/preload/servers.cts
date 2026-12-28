@@ -14,6 +14,7 @@ import collectors = require('../run/collectors.js');
 import env = require('../run/env.js');
 import inspectorClient = require('../run/inspector.js');
 import processes = require('../run/processes.js');
+import pythonProcesses = require('../run/pythonProcesses.js');
 
 const runDir = process.env.COVERAGE_CHIMP_RUN_DIR;
 const settings: Record<string, string> = JSON.parse(process.env[env.SETTINGS_VARIABLE] ?? '{}');
@@ -106,7 +107,10 @@ function handlePlaywright(): void {
   guardServers(webServers, seen);
   redirectConfig();
   const slots = globalThis as any;
-  slots[Symbol.for('coverage-chimp.check-servers')] = (config: unknown) => checkStarts(config, seen, timeouts);
+  slots[Symbol.for('coverage-chimp.check-servers')] = (config: unknown) => {
+    checkStarts(config, seen, timeouts);
+    webServers.forEach((_, group) => notePython(group));
+  };
   // For a server that is still running when the reporter ends, and so is read then.
   slots[Symbol.for('coverage-chimp.check-inspectors')] = async () => {
     if (coverageIsOn()) await checkedRead(async () => {});
@@ -195,6 +199,26 @@ function checkStarts(
   else if (missing > 0) note('reused-server');
 }
 
+const notedPython = new Set<number>();
+
+/**
+ * Which Python processes a `webServer` runs, so that one without our hook is known about. Looked at when the tests
+ * begin and before the server is stopped.
+ */
+function notePython(group: number): void {
+  if (!options.pythonPath) return;
+  const found = processes.pythonMembers(group);
+  if (!found) return note('python-unlisted');
+  for (const { pid, command, cwd } of found) {
+    if (notedPython.has(pid)) continue;
+    notedPython.add(pid);
+    const about = pythonProcesses.describePython(command);
+    if (about === 'tool') continue;
+    const { script } = about;
+    note(`python ${JSON.stringify({ pid, script: script && (cwd ? path.resolve(cwd, script) : script) })}`);
+  }
+}
+
 /** A server's signals, while its coverage is read. */
 interface Hold {
   /** The signal Playwright asked for first, and when. */
@@ -255,6 +279,7 @@ function holdKills(webServers: Map<number, string>, timeouts: Map<string, number
       if (hold) release(group, hold);
       send(group, signal);
     } else if (!hold) {
+      notePython(group);
       if (!coverageIsOn()) {
         send(group, signal);
         return true;

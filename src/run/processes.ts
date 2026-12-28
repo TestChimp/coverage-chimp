@@ -67,6 +67,25 @@ function psMembers(group: number): Member[] | undefined {
   });
 }
 
+/** The running Python processes of a process group, with where each was started when this machine tells. */
+export function pythonMembers(group: number): (Member & { cwd?: string })[] | undefined {
+  const linux = process.platform === 'linux';
+  return members(group)?.flatMap((member) => {
+    let program = member.command[0]!;
+    let cwd: string | undefined;
+    if (linux) {
+      try {
+        // What runs, whatever the process calls itself.
+        program = fs.readlinkSync(`/proc/${member.pid}/exe`);
+        cwd = fs.readlinkSync(`/proc/${member.pid}/cwd`);
+      } catch {
+        return []; // Ended while we were looking.
+      }
+    }
+    return /^python[\d.]*$/i.test(program.split('/').pop()!) ? [{ ...member, cwd }] : [];
+  });
+}
+
 /** Node's own, taken before the preload wraps it, so that our kill is never taken for one of Playwright's. */
 const systemKill = process.kill;
 
