@@ -6,6 +6,9 @@
 /** Our TestChimp settings, for the preload to put back wherever the project replaced them. */
 export const SETTINGS_VARIABLE = 'COVERAGE_CHIMP_SETTINGS';
 
+/** Where the preload tells the collector that Playwright started a server. */
+export const SERVER_ROUTE = '/coverage-chimp/server';
+
 /** The only setting of TestChimp's that its reporter has to write itself during a run. */
 const REPORTER_WRITES = ['TESTCHIMP_CODE_COVERAGE_ACTIVE'];
 

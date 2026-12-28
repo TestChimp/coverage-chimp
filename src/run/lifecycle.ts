@@ -8,6 +8,7 @@ import { CliError } from '../errors.js';
 import { startCollector, type Collector } from './collector.js';
 import { childEnv } from './env.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
+import { startTime, stopPlaywright, stopServer } from './processes.js';
 import { copyCachedTools, prepareRunDir, removeRawData } from './runDir.js';
 
 export interface RunOptions {
@@ -62,18 +63,23 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
 
   let child: ChildProcess | undefined;
   let running = false;
-  /** Whether Playwright finished by itself and so stopped its own servers. */
+  /** Whether Playwright finished its run by itself, and so stopped its own processes and servers. */
   let clean = false;
+  /** The `webServer` processes, kept here because the run folder may be what failed. */
+  const servers = new Map<number, string | undefined>();
   let interrupted = false;
   const stop = () => {
     interrupted = true;
     // As Ctrl+C, so Playwright can finish its reports.
-    if (running) signalGroup(child!.pid!, 'SIGINT');
+    if (running) signalInterrupt(child!.pid!);
   };
   // Synchronous, because it also runs when the process is going down with an error.
   const abandon = () => {
-    // Workers outlive a runner that dies, and servers have process groups of their own.
-    if (child && !clean) for (const pid of [child.pid!, ...serverPids(preloadLog)]) signalGroup(pid, 'SIGKILL');
+    if (child && !clean) {
+      clean = true;
+      stopPlaywright(child.pid!);
+      for (const [pid, started] of servers) stopServer(pid, started);
+    }
     if (!keepRaw) removeRawData(runDir);
   };
   let fail!: (error: Error) => void;
@@ -84,7 +90,10 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
   process.on('exit', abandon);
   let collector: Collector | undefined;
   try {
-    collector = await startCollector(collectorLog, fail);
+    collector = await startCollector(collectorLog, {
+      onFailure: fail,
+      onServer: (pid) => servers.set(pid, startTime(pid)),
+    });
     copyCachedTools(runDir);
     const env = childEnv({
       runDir,
@@ -101,7 +110,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     const end = await Promise.race([ended(child), failure]);
     running = false;
     const completed = collector.completed();
-    clean = completed && !end.killedBy && !interrupted;
+    clean = completed && !end.killedBy;
     const result: RunResult = {
       ...end,
       interrupted,
@@ -138,9 +147,9 @@ function ended(child: ChildProcess): Promise<{ exitCode: number; killedBy: NodeJ
   });
 }
 
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
+function signalInterrupt(group: number): void {
   try {
-    process.kill(-pid, signal);
+    process.kill(-group, 'SIGINT');
   } catch {
     // Already gone.
   }
@@ -149,10 +158,4 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
 /** What the preload noted during the run. Only a wrap in a worker counts, because that is where tests run. */
 function logged(preloadLog: string, line: RegExp): boolean {
   return fs.existsSync(preloadLog) && line.test(fs.readFileSync(preloadLog, 'utf8'));
-}
-
-/** The process groups of the servers Playwright started. */
-function serverPids(preloadLog: string): number[] {
-  if (!fs.existsSync(preloadLog)) return [];
-  return [...fs.readFileSync(preloadLog, 'utf8').matchAll(/^\d+ server (\d+)$/gm)].map((match) => Number(match[1]));
 }

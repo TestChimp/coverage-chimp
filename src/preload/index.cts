@@ -4,6 +4,7 @@
  */
 import childProcess = require('node:child_process');
 import fs = require('node:fs');
+import http = require('node:http');
 import Module = require('node:module');
 import path = require('node:path');
 import url = require('node:url');
@@ -135,8 +136,8 @@ function keepPreloadInWorkers(): void {
 }
 
 /**
- * Cleans the environment of every process started with its own `env`, which covers servers that are not Node, and
- * notes the process groups of servers so they can be stopped if Playwright dies.
+ * Playwright puts the project's `webServer.env` on top of ours, which matters most for a server that is not Node and so
+ * never loads this file. Only that start is changed: a process started by the project keeps exactly what it was given.
  */
 function guardServers(): void {
   const spawn = childProcess.spawn;
@@ -144,21 +145,37 @@ function guardServers(): void {
   childProcess.spawn = function (this: unknown, ...args: any[]) {
     const at = Array.isArray(args[1]) ? 2 : 1;
     const options = args[at];
-    if (options?.env) {
-      const childEnv = { ...options.env };
-      env.applySettings(childEnv, settings);
-      if (!childEnv.NODE_OPTIONS?.includes(own)) {
-        childEnv.NODE_OPTIONS = [childEnv.NODE_OPTIONS, own].filter(Boolean).join(' ');
-      }
-      args[at] = { ...options, env: childEnv };
+    if (!options?.env || !options.shell || !isWebServerStart()) {
+      return spawn.apply(this, args as Parameters<typeof spawn>);
     }
+    // Not a spread: inherited properties are part of an environment too.
+    const childEnv: NodeJS.ProcessEnv = {};
+    for (const name in options.env) childEnv[name] = options.env[name];
+    env.applySettings(childEnv, settings);
+    if (!childEnv.NODE_OPTIONS?.includes(own)) {
+      childEnv.NODE_OPTIONS = [childEnv.NODE_OPTIONS, own].filter(Boolean).join(' ');
+    }
+    args[at] = { ...options, env: childEnv };
     const child = spawn.apply(this, args as Parameters<typeof spawn>);
-    // How Playwright starts a webServer: through a shell, in a process group of its own.
-    if (options?.shell && options.detached && process.env.TEST_WORKER_INDEX === undefined && child.pid) {
-      note(`server ${child.pid}`);
-    }
+    if (child.pid) reportServer(child.pid);
     return child;
   } as typeof spawn;
+}
+
+function isWebServerStart(): boolean {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 10;
+  const stack = new Error().stack ?? '';
+  Error.stackTraceLimit = limit;
+  return /\bWebServerPlugin\._startProcess \(.*[\\/]node_modules[\\/]playwright[\\/]lib[\\/]/.test(stack);
+}
+
+/** The CLI keeps the pid in memory, to stop the server if Playwright cannot. */
+function reportServer(pid: number): void {
+  const report = http.request(`${settings.TESTCHIMP_INGRESS_URL}${env.SERVER_ROUTE}`, { method: 'POST' });
+  report.on('error', () => {});
+  report.on('response', (response) => response.resume());
+  report.end(JSON.stringify({ pid }));
 }
 
 function note(line: string): void {

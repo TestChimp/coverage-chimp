@@ -24,8 +24,9 @@ async function assertGone(pids: number[]): Promise<void> {
   await until(`processes ${pids.join(' ')} to end`, () => !pids.some(alive), 10);
 }
 
-test("a server started by webServer gets our settings, not the project's key and address", async () => {
-  const toy = await makeToy('toy-webserver');
+for (const version of ['latest', 'v140'] as const) {
+test(`a server started by webServer gets our settings, not the project's key and address (Playwright ${version})`, async () => {
+  const toy = await makeToy('toy-webserver', version);
   const result = await runToy(toy);
   assert.equal(result.code, 0, result.stdout + result.stderr);
 
@@ -44,6 +45,7 @@ test("a server started by webServer gets our settings, not the project's key and
     assert.equal(settings.EXPLORECHIMP_ENABLED, undefined, what);
   }
 });
+}
 
 test('the project cannot change which tests run or where results go', async () => {
   const toy = await makeToy('toy-wrapped');
@@ -223,4 +225,119 @@ test('--run-dir refuses the repo and folders that are not ours', async () => {
   assert.equal(existing.code, 2, existing.stderr);
   assert.equal(fs.statSync(theirs).mode & 0o777, 0o755);
   assert.deepEqual(fs.readdirSync(theirs), ['keep']);
+});
+
+/** Adds a `globalSetup` that starts a background process and writes its pid. */
+function addBackgroundProcess(toy: Toy, options: { detached: boolean }): () => number {
+  fs.writeFileSync(
+    path.join(toy.dir, 'background.js'),
+    `const { spawn } = require('child_process');
+     module.exports = () => {
+       const child = spawn('sleep', ['120'], { stdio: 'ignore', detached: ${options.detached}, env: process.env });
+       child.unref();
+       require('fs').writeFileSync(process.env.TOY_OUT + '/background', String(child.pid));
+     };`,
+  );
+  const config = path.join(toy.dir, 'playwright.config.js');
+  fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace("testDir: 'tests',", "testDir: 'tests',\n  globalSetup: './background.js',"));
+  return () => Number(fs.readFileSync(path.join(toy.out, 'background'), 'utf8'));
+}
+
+function stopBackground(pid: number): void {
+  for (const target of [-pid, pid]) {
+    try {
+      process.kill(target, 'SIGKILL');
+    } catch {
+      // Gone, or not a group.
+    }
+  }
+}
+
+test('the server is stopped even when the run folder disappears', async () => {
+  const toy = await makeToy('toy-webserver');
+  addSlowSpec(
+    toy,
+    `fs.writeFileSync(process.env.TOY_OUT + '/pids', JSON.stringify({ worker: process.pid, runner: process.ppid }));
+     fs.rmSync(require('path').dirname(process.env.TESTCHIMP_COVERAGE_DIR), { recursive: true, force: true });
+     await fetch(process.env.TESTCHIMP_INGRESS_URL + '/anything', { method: 'POST' }).catch(() => {});`,
+  );
+  const result = await startToy(toy, ['--json', '--', 'slow']).done;
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(JSON.parse(result.stdout).error, /Could not write the run log/);
+  const { runner, worker } = readOut(toy, 'pids');
+  await assertGone([runner, worker, readOut(toy, 'server.json').pid]);
+});
+
+test('processes started by the project keep exactly the environment they were given', async () => {
+  const toy = await makeToy('toy-cjs');
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'child.spec.js'),
+    `const { test, expect } = require('@playwright/test');
+     const { spawn } = require('child_process');
+     const output = (command, args, options) =>
+       new Promise((resolve) => {
+         let text = '';
+         const child = spawn(command, args, options);
+         child.stdout.on('data', (d) => (text += d));
+         child.on('close', () => resolve(text));
+       });
+     const print = 'JSON.stringify([process.env.PATH, process.env.MINE, process.env.NODE_OPTIONS])';
+     test('inherited', async () => {
+       const env = Object.create(process.env);
+       env.MINE = 'mine';
+       const [PATH, mine] = JSON.parse(await output(process.execPath, ['-p', print], { env }));
+       expect(PATH).toBe(process.env.PATH);
+       expect(mine).toBe('mine');
+     });
+     test('cleared options', async () => {
+       const env = { ...process.env, NODE_OPTIONS: '' };
+       const [, , options] = JSON.parse(await output(process.execPath, ['-p', print], { env }));
+       expect(options).toBe('');
+     });
+     // The same shape as Playwright's own webServer start.
+     test('own settings', async () => {
+       const env = { PATH: process.env.PATH, TESTCHIMP_MINE: 'mine', NODE_OPTIONS: '--no-warnings' };
+       const text = await output('echo "$TESTCHIMP_MINE|$NODE_OPTIONS|$TESTCHIMP_API_KEY"', [], { env, shell: true, detached: true });
+       expect(text.trim()).toBe('mine|--no-warnings|');
+     });`,
+  );
+  const result = await runToy(toy, ['--', 'child']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(counts(result.stdout), { passed: 3 }, result.stdout);
+});
+
+test('a detached process from globalSetup survives Ctrl+C', async () => {
+  const toy = await makeToy('toy-webserver');
+  const background = addBackgroundProcess(toy, { detached: true });
+  addSlowSpec(toy);
+  const { child, done } = startToy(toy, ['--', 'slow']);
+  await until('the slow test', () => fs.existsSync(path.join(toy.out, 'started')));
+  try {
+    child.kill('SIGINT');
+    const result = await done;
+    assert.equal(result.code, 130, result.stdout + result.stderr);
+    await assertGone([readOut(toy, 'server.json').pid]);
+    assert.ok(alive(background()), "the project's process was stopped");
+  } finally {
+    stopBackground(background());
+  }
+});
+
+test("a killed Playwright: the project's processes are left running, and we say so", async () => {
+  const toy = await makeToy('toy-webserver');
+  const background = addBackgroundProcess(toy, { detached: false });
+  addSlowSpec(toy);
+  const { done } = startToy(toy, ['--', 'slow']);
+  await until('the slow test', () => fs.existsSync(path.join(toy.out, 'started')));
+  const { runner, worker } = readOut(toy, 'started');
+  try {
+    process.kill(runner, 'SIGKILL');
+    const result = await done;
+    assert.equal(result.code, 1, result.stderr);
+    await assertGone([worker, readOut(toy, 'server.json').pid]);
+    assert.ok(alive(background()), "the project's process was stopped");
+    assert.match(result.stderr, new RegExp(`Left running: process ${background()} `));
+  } finally {
+    stopBackground(background());
+  }
 });

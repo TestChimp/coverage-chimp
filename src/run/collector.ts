@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import zlib from 'node:zlib';
+import { SERVER_ROUTE } from './env.js';
 
 export interface CollectorStatus {
   componentName: string;
@@ -36,8 +37,14 @@ function parseBody(raw: Buffer, encoding: string | undefined): unknown {
   }
 }
 
-/** `onFailure` is told when the log cannot be written, so the run can be stopped. */
-export async function startCollector(logFile: string, onFailure: (error: Error) => void): Promise<Collector> {
+export interface CollectorEvents {
+  /** The log cannot be written, so the run should be stopped. */
+  onFailure(error: Error): void;
+  /** Playwright started a `webServer`. */
+  onServer(pid: number): void;
+}
+
+export async function startCollector(logFile: string, events: CollectorEvents): Promise<Collector> {
   fs.writeFileSync(logFile, '', { mode: 0o600 });
   fs.chmodSync(logFile, 0o600);
   let completed = false;
@@ -53,11 +60,17 @@ export async function startCollector(logFile: string, onFailure: (error: Error) 
     });
     req.on('end', () => {
       const body = upload ? { droppedBytes: size } : parseBody(Buffer.concat(chunks), req.headers['content-encoding']);
+      if (url === SERVER_ROUTE) {
+        // Ours, not part of the run's results, and needed even when the log cannot be written.
+        events.onServer((body as { pid: number }).pid);
+        res.end();
+        return;
+      }
       try {
         fs.appendFileSync(logFile, `${JSON.stringify({ method: req.method, url, body })}\n`, { mode: 0o600 });
       } catch (error) {
         res.writeHead(500).end();
-        onFailure(new Error(`Could not write the run log: ${(error as Error).message}. The run was stopped.`));
+        events.onFailure(new Error(`Could not write the run log: ${(error as Error).message}. The run was stopped.`));
         return;
       }
       const route = url.split('?')[0]!;
