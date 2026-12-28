@@ -142,8 +142,13 @@ function guardServers(webServers: Map<number, string>, seen: { started: number; 
     if (options.pythonPath) {
       const ours = options.pythonPath;
       childEnv.PYTHONPATH = [ours, childEnv.PYTHONPATH].filter(Boolean).join(':');
-      // A command that sets PYTHONPATH itself would drop ours, and coverage.py would not start without it.
-      args[0] = command.replace(/(^|[\s;&(])PYTHONPATH=/g, (_, before) => `${before}PYTHONPATH=${shellQuote(ours)}:`);
+      // A command that sets PYTHONPATH itself would drop ours. Ours goes in unquoted, so that it cannot end a quote of
+      // the command's, and only when it needs no quoting. Otherwise the command is left alone.
+      if (/^[A-Za-z0-9_./@%+,=-]+$/.test(ours)) {
+        args[0] = command.replace(/(^|[\s;&("'])PYTHONPATH=(?=(\s|$)?)/g, (_, before, empty) =>
+          `${before}PYTHONPATH=${ours}${empty === undefined ? ':' : ''}`,
+        );
+      }
     }
     args[at] = { ...spawnOptions, env: childEnv };
     seen.started++;
@@ -155,8 +160,6 @@ function guardServers(webServers: Map<number, string>, seen: { started: number; 
     return child;
   } as typeof spawn;
 }
-
-const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 function startedBy(): 'webServer' | 'unrecognised' | undefined {
   const limit = Error.stackTraceLimit;

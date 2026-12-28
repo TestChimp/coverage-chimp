@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
 import { startCollector, type Collector } from './collector.js';
 import { collectorResults, parseEndpoint, type CollectorResult, type Seen } from './collectors.js';
-import { collectPython, readProject, unsavedPython, writePythonSettings, type Project } from './deferred.js';
+import { collectPython, readProject, pythonNotes, writePythonSettings, type Project, type PythonSettings } from './deferred.js';
 import { childEnv, SERVER_OPTIONS_VARIABLE, type ServerOptions } from './env.js';
 import { userServerId } from './owner.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
@@ -117,7 +117,11 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       ...(unclean ? [...servers].map(([pid, started]) => () => stopServer(pid, started)) : []),
     ]);
   };
-  const abandon = () => everyStep([stopProcesses, ...(keepRaw ? [] : [() => removeRawData(runDir)])]);
+  const removeRaw = () => {
+    removeRawData(runDir);
+    if (python?.tempDir) fs.rmSync(python.tempDir, { recursive: true, force: true });
+  };
+  const abandon = () => everyStep([stopProcesses, ...(keepRaw ? [] : [removeRaw])]);
   let fail!: (error: Error) => void;
   const failure = new Promise<never>((_, reject) => (fail = reject));
   failure.catch(() => {});
@@ -125,6 +129,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
   for (const signal of SIGNALS) process.on(signal, stop);
   process.on('exit', abandon);
   let collector: Collector | undefined;
+  let python: PythonSettings | undefined;
   try {
     collector = await startCollector(collectorLog, {
       onFailure: fail,
@@ -132,7 +137,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     });
     copyCachedTools(runDir);
     const project = await readProject(testsDir);
-    const python = project && writePythonSettings(runDir, project, options.python);
+    python = project && writePythonSettings(runDir, project, options.python);
     const busyPorts = new Set<number>();
     for (const { appPort } of options.inspect) if (await listening(appPort)) busyPorts.add(appPort);
     const endpoints = nodeEndpoints(project);
@@ -168,7 +173,8 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       settled.add(group);
     }
     const stillRunning = () => [...servers.keys()].some(groupAlive);
-    const unsaved = !!python && unsavedPython(python);
+    const notes = python && pythonNotes(python);
+    const unsaved = !!notes?.unsaved;
     const pythonCutShort = !unsaved ? undefined : killed ? 'killed' : stillRunning() ? 'running' : 'unsaved';
 
     const finished = completed && !end.killedBy && !interrupted;
@@ -195,6 +201,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
         closed: collector.closed(),
         serverCodeRan: collector.serverCodeRan(),
         pythonCutShort,
+        pythonHooked: !!notes?.started,
         problems,
         jacocoRefused: logged(preloadLog, /^\d+ refused download /m),
       }),

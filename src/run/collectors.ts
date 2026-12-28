@@ -37,6 +37,8 @@ export interface Evidence {
   serverCodeRan: Set<string>;
   /** A Python process did not write its data at its end, so the data is incomplete. */
   pythonCutShort?: 'killed' | 'running' | 'unsaved';
+  /** Our hook noted at least one Python process, so there is something to vouch for the data. */
+  pythonHooked?: boolean;
   /** What `coverage collect` said, by component. */
   problems: Map<string, string>;
   jacocoRefused: boolean;
@@ -49,6 +51,10 @@ const NO_JACOCO =
 const NO_PYTHON_DATA =
   'The server wrote no data. Coverage Chimp only measures a Python server that Playwright starts with webServer, ' +
   'and an up to date coverage.py must be installed in its Python.';
+
+const NO_HOOK =
+  'No Python process of the server loaded our hook, so its data cannot be shown to be complete. The hook needs ' +
+  'coverage.py 7.13 or newer, and a command that does not use python -I, -E or -S or replace PYTHONPATH in a script.';
 
 const LOOPBACK: Record<string, string[]> = {
   '127.0.0.1': ['127.0.0.1'],
@@ -103,9 +109,11 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
     case 'CODE_COLLECTOR_OK':
       // TestChimp says OK for whatever answered. Which process that was is checked here.
       if (collector.type === 'node-inspector') return whyNotOurs(collector.endpoints, evidence);
-      return python && !evidence.serverCodeRan.has(component)
-        ? 'The server ran none of the code under its sourceRoots. Check that it runs from this repo.'
-        : undefined;
+      if (!python) return undefined;
+      if (!evidence.pythonHooked) return NO_HOOK;
+      return evidence.serverCodeRan.has(component)
+        ? undefined
+        : 'The server ran none of the code under its sourceRoots. Check that it runs from this repo.';
     case 'CODE_COLLECTOR_DIRTY':
       return 'There are uncommitted changes under its sourceRoots. Commit them and run again.';
     case 'CODE_COLLECTOR_UNRESOLVED':

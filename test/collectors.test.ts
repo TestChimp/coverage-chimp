@@ -26,6 +26,7 @@ const evidence: Evidence = {
   serverCodeRan: new Set(),
   problems: new Map(),
   jacocoRefused: false,
+  pythonHooked: true,
 };
 
 test('deferred collectors we cannot finish are not supported, and an empty Python result is not measured', () => {

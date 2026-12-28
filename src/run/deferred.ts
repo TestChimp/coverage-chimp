@@ -5,6 +5,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import type { CodeCoverageConfig } from '@testchimp/code-coverage';
 import { isPython } from './collectors.js';
@@ -37,6 +38,8 @@ export interface PythonSettings {
   rcFile: string;
   /** Added to the PYTHONPATH of the processes `webServer` starts, so coverage.py can load our hook. */
   hookDir: string;
+  /** `hookDir` when it is outside the run folder, to be deleted with the raw data. */
+  tempDir?: string;
   /** Where the hook notes each process that started measuring, and each that wrote its data at its end. */
   markDir: string;
   /** The Python that reads the data. */
@@ -47,6 +50,9 @@ export interface PythonSettings {
 }
 
 const HOOK = 'coverage_chimp_marker';
+
+/** Safe unquoted in any shell command, and as one entry of PYTHONPATH. */
+export const isPlainPath = (file: string) => /^[A-Za-z0-9_./@%+,=-]+$/.test(file);
 
 /**
  * A coverage.py plugin, loaded in every process that measures. It notes `start.<pid>` then, and `done.<pid>` only once
@@ -111,9 +117,13 @@ export function writePythonSettings(runDir: string, project: Project, asked?: st
   if (!components.length) return undefined;
   const dataDir = path.join(runDir, 'python');
   fs.rmSync(dataDir, { recursive: true, force: true });
-  const hookDir = path.join(dataDir, 'hook');
   const markDir = path.join(dataDir, 'processes');
-  for (const dir of [dataDir, hookDir, markDir]) fs.mkdirSync(dir, { mode: 0o700 });
+  for (const dir of [dataDir, markDir]) fs.mkdirSync(dir, { mode: 0o700 });
+  // The hook's folder may be typed into the project's command, so it must be a path no shell reads anything into.
+  const inRun = path.join(dataDir, 'hook');
+  const tempDir = isPlainPath(inRun) || !isPlainPath(os.tmpdir()) ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-chimp-'));
+  const hookDir = tempDir ?? inRun;
+  fs.mkdirSync(hookDir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(hookDir, `${HOOK}.py`), HOOK_SOURCE);
   const dataFile = path.join(dataDir, '.coverage');
   // coverage.py reads `$` as the start of a variable.
@@ -140,18 +150,24 @@ export function writePythonSettings(runDir: string, project: Project, asked?: st
     dataDir,
     rcFile,
     hookDir,
+    tempDir,
     markDir,
     python,
-    // COVERAGE_RCFILE is for a server started with `coverage run`. COVERAGE_FILE wins over the settings file.
-    serverEnv: { COVERAGE_PROCESS_START: serverRc, COVERAGE_RCFILE: serverRc, COVERAGE_FILE: dataFile },
+    // Our hook is named only where a Python that cannot load it carries on: `coverage run` stops when a plugin of its
+    // settings file is missing, so COVERAGE_RCFILE, which is for it, has none. COVERAGE_FILE wins over the settings.
+    serverEnv: { COVERAGE_PROCESS_START: serverRc, COVERAGE_RCFILE: rcFile, COVERAGE_FILE: dataFile },
     serverEnvRemoved: ['COVERAGE_PROCESS_CONFIG'],
   };
 }
 
-/** Whether some Python process that measured did not write its data at its end. */
-export function unsavedPython({ markDir }: PythonSettings): boolean {
+/** What our hook noted: whether it loaded anywhere, and whether a process that loaded it did not write its data. */
+export function pythonNotes({ markDir }: PythonSettings): { started: boolean; unsaved: boolean } {
   const marks = new Set(fs.readdirSync(markDir));
-  return [...marks].some((mark) => mark.startsWith('start.') && !marks.has(`done.${mark.slice('start.'.length)}`));
+  const starts = [...marks].filter((mark) => mark.startsWith('start.'));
+  return {
+    started: starts.length > 0,
+    unsaved: starts.some((mark) => !marks.has(`done.${mark.slice('start.'.length)}`)),
+  };
 }
 
 /** coverage.py's version, and the concurrency the project's own settings ask of it, if it is one we must pass on. */

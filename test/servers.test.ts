@@ -99,7 +99,7 @@ function commit(toy: Toy): void {
 /** A Python server started by `webServer`, with coverage settings of the project's own that must not matter. */
 async function addPython(
   toy: Toy,
-  options: { start?: boolean; flags?: string; prefix?: string; paths?: string[] } = {},
+  options: { start?: boolean; flags?: string; prefix?: string; command?: string; paths?: string[] } = {},
 ): Promise<void> {
   const port = await freePort();
   toy.env.PY_PORT = String(port);
@@ -124,9 +124,10 @@ async function addPython(
     collectors: [{ type: 'coverage-py', dataDir: '.testchimp/coverage-py', buildSha: { from: 'head' } }],
   });
   if (options.start !== false) {
+    const command = options.command ?? `${options.prefix ?? ''}"$TOY_PYTHON" ${options.flags ?? ''} py/server.py`;
     addWebServer(
       toy,
-      `{ command: '${options.prefix ?? ''}"$TOY_PYTHON" ${options.flags ?? ''} py/server.py', url: 'http://127.0.0.1:${port}', reuseExistingServer: false }`,
+      `{ command: ${JSON.stringify(command)}, url: 'http://127.0.0.1:${port}', reuseExistingServer: false }`,
     );
   }
   commit(toy);
@@ -730,4 +731,51 @@ test("the project's gevent concurrency is kept in the settings coverage.py gets"
   const settings = fs.readFileSync(path.join(toy.runDir, 'python', 'server.coveragerc'), 'utf8');
   assert.match(settings, /^concurrency = gevent$/m);
   assert.match(settings, /^patch = _exit$/m);
+});
+
+// Each of these starts the server in a plain run, so it has to start under us too, hook or no hook.
+for (const [how, command] of [
+  ['a script that replaces PYTHONPATH', 'sh serve.sh'],
+  ['python -I', '"$TOY_PYTHON" -I -m coverage run py/server.py'],
+] as const) {
+  test(`a server started with coverage run starts when our hook cannot load: ${how}`, async () => {
+    const toy = await makeToy('toy-webserver');
+    await addPython(toy, { command });
+    fs.writeFileSync(path.join(toy.dir, 'serve.sh'), 'PYTHONPATH=py exec "$TOY_PYTHON" -m coverage run py/server.py\n');
+    commit(toy);
+    const result = await run(toy, inspect(toy));
+    assert.equal(result.code, 0, result.stderr);
+    assertNotMeasured(result, 'py/coverage-py', /hook/);
+  });
+}
+
+test('a server started with coverage run is measured when our hook loads', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy, { command: '"$TOY_PYTHON" -m coverage run py/server.py' });
+  assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py');
+  await assertSameFunctions(toy, ['used'], ['unused']);
+});
+
+// The run folder of every toy has a space and brackets in its path.
+for (const [how, command] of [
+  ['single quotes', `sh -c 'cd . && PYTHONPATH=py "$TOY_PYTHON" py/server.py'`],
+  ['double quotes', 'sh -c "cd . && PYTHONPATH=py $TOY_PYTHON_BARE py/server.py"'],
+  ['env', 'env PYTHONPATH=py "$TOY_PYTHON" py/server.py'],
+] as const) {
+  test(`a command that sets PYTHONPATH inside ${how} still starts and is measured`, async () => {
+    const toy = await makeToy('toy-webserver');
+    toy.env.TOY_PYTHON_BARE = path.join(PYTHON_ENV, 'bin', 'python');
+    await addPython(toy, { command });
+    assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py');
+  });
+}
+
+test("the hook's folder outside the run folder is deleted with the raw data", async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  toy.env.COVERAGE_CHIMP_KEEP_RAW = '';
+  toy.env.TMPDIR = path.join(toy.out, 'tmp');
+  fs.mkdirSync(toy.env.TMPDIR);
+  assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py');
+  assert.deepEqual(fs.readdirSync(toy.env.TMPDIR).filter((name) => name.startsWith('coverage-chimp-')), []);
 });
