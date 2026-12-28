@@ -7,7 +7,7 @@ type CollectorConfig = Project['config']['components'][number]['collectors'][num
 export const isPython = (c: CollectorConfig) => c.type === 'coverage-py' && !c.container;
 
 /** A collector that is finished after the server exits, in a way we do not handle. */
-function isUnsupported(c: CollectorConfig): boolean {
+export function isUnsupported(c: CollectorConfig): boolean {
   return (c.type === 'coverage-py' && !!c.container) || ('mode' in c && c.type !== 'coverage-py' && c.mode === 'deferred');
 }
 
@@ -23,12 +23,20 @@ export interface Evidence {
   /** App ports something was listening on before the run. */
   busyPorts: Set<number>;
   inspectors: InspectorReport[];
+  /** Inspector ids of servers the user started, by inspector port. */
+  userServers: Map<number, string>;
+  /** Who answered on each endpoint just before and just after live coverage was read. */
+  seen: Seen[];
+  /** Inspector ports whose server went through a normal exit. */
+  exited: Set<number>;
+  /** A server's `gracefulShutdown` timeout ran short, and the reading of its coverage was not waited for. */
+  holdTimedOut: boolean;
   /** The last status the reporter or `coverage collect` gave each collector. */
   closed: CollectorStatus[];
   /** Components whose server evidence has at least one covered line. */
   serverCodeRan: Set<string>;
-  /** A Python server was killed or is still running, so its data is incomplete. */
-  pythonCutShort?: 'killed' | 'running';
+  /** A Python process did not write its data at its end, so the data is incomplete. */
+  pythonCutShort?: 'killed' | 'running' | 'unsaved';
   /** What `coverage collect` said, by component. */
   problems: Map<string, string>;
   jacocoRefused: boolean;
@@ -42,9 +50,28 @@ const NO_PYTHON_DATA =
   'The server wrote no data. Coverage Chimp only measures a Python server that Playwright starts with webServer, ' +
   'and an up to date coverage.py must be installed in its Python.';
 
+const LOOPBACK: Record<string, string[]> = {
+  '127.0.0.1': ['127.0.0.1'],
+  '[::1]': ['::1'],
+  // It may be either, and whoever reads from the endpoint may pick either.
+  localhost: ['127.0.0.1', '::1'],
+};
+
+export function parseEndpoint(endpoint: string): { hosts: string[]; port: number } | undefined {
+  const [, host, port] = /^(?:\w+:\/\/)?([^/]+?):(\d+)\/?$/.exec(endpoint) ?? [];
+  const hosts = host ? LOOPBACK[host] : undefined;
+  return hosts && { hosts, port: Number(port) };
+}
+
+export interface Seen {
+  endpoint: string;
+  before: string[];
+  after: string[];
+}
+
 export function collectorResults(project: Project | undefined, evidence: Evidence): CollectorResult[] {
-  return (project?.config.components ?? []).flatMap((component) =>
-    component.collectors.map((collector) => {
+  return (project?.config.components ?? []).flatMap((component) => {
+    const results: CollectorResult[] = component.collectors.map((collector) => {
       const base = { component: component.name, type: collector.type };
       if (isUnsupported(collector)) {
         const what = collector.type === 'coverage-py' ? 'Python in a container' : `a deferred ${collector.type} collector`;
@@ -52,21 +79,30 @@ export function collectorResults(project: Project | undefined, evidence: Evidenc
       }
       const reason = whyNot(component.name, collector, evidence);
       return reason ? { ...base, status: 'not_measured' as const, reason } : { ...base, status: 'measured' as const };
-    }),
-  );
+    });
+    // With one collector missing, what only it would have seen looks uncovered.
+    const missing = results.find((r) => r.status !== 'measured');
+    if (!missing) return results;
+    const reason = `Another collector of this component (${missing.type}) was not measured, so its result would be partial.`;
+    return results.map((r) => (r.status === 'measured' ? { ...r, status: 'not_measured' as const, reason } : r));
+  });
 }
+
+const PYTHON_CUT_SHORT = {
+  killed: 'A server did not stop within 10 seconds of SIGTERM and was killed, so its data is incomplete.',
+  running: 'A server was still running after the tests, so its data is incomplete.',
+  unsaved:
+    'A Python process ended without writing its data, for example a worker that was killed, so the data is incomplete.',
+};
 
 function whyNot(component: string, collector: CollectorConfig, evidence: Evidence): string | undefined {
   const python = isPython(collector);
-  if (python && evidence.pythonCutShort === 'killed') {
-    return 'A server did not stop within 10 seconds of SIGTERM and was killed, so its data is incomplete.';
-  }
-  if (python && evidence.pythonCutShort === 'running') {
-    return 'A server was still running after the tests, so its data is incomplete.';
-  }
+  if (python && evidence.pythonCutShort) return PYTHON_CUT_SHORT[evidence.pythonCutShort];
   const status = evidence.closed.find((c) => c.componentName === component && c.collectorType === collector.type)?.status;
   switch (status) {
     case 'CODE_COLLECTOR_OK':
+      // TestChimp says OK for whatever answered. Which process that was is checked here.
+      if (collector.type === 'node-inspector') return whyNotOurs(collector.endpoints, evidence);
       return python && !evidence.serverCodeRan.has(component)
         ? 'The server ran none of the code under its sourceRoots. Check that it runs from this repo.'
         : undefined;
@@ -84,27 +120,64 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
     return !problem || problem.startsWith('no coverage data') ? NO_PYTHON_DATA : `Its data could not be read: ${problem}`;
   }
   if (collector.type === 'jacoco-tcp' && evidence.jacocoRefused) return NO_JACOCO;
-  if (collector.type === 'node-inspector') return whyNoInspector(collector.endpoints, evidence);
+  if (collector.type === 'node-inspector') {
+    return whyNotOurs(collector.endpoints, evidence) ?? 'Nothing was collected. Check the Playwright output and the source maps.';
+  }
   return 'Nothing was collected. Check the Playwright output and the source maps.';
 }
 
-function whyNoInspector(endpoints: string[], evidence: Evidence): string {
-  const ports = endpoints.map((e) => Number(/:(\d+)$/.exec(e)?.[1]));
-  const wanted = evidence.inspect.filter((i) => ports.includes(i.inspectorPort));
-  if (!wanted.length) {
-    return `No app port is known for the inspector on port ${ports.join(', ')}. Pass --inspect <app port>:${ports[0]}.`;
+/** Why what was read on some endpoint may not be all, and only, what the app under test ran. */
+function whyNotOurs(endpoints: string[], evidence: Evidence): string | undefined {
+  for (const endpoint of endpoints) {
+    const reason = whyNotEndpoint(endpoint, evidence);
+    if (reason) return reason;
   }
-  const appPorts = wanted.map((i) => i.appPort);
-  const busy = appPorts.find((port) => evidence.busyPorts.has(port));
+  return undefined;
+}
+
+function whyNotEndpoint(endpoint: string, evidence: Evidence): string | undefined {
+  const port = parseEndpoint(endpoint)?.port;
+  if (port === undefined) return `Coverage Chimp can only measure an inspector on this machine, not ${endpoint}.`;
+  const appPorts = evidence.inspect.filter((i) => i.inspectorPort === port).map((i) => i.appPort);
+  if (!appPorts.length) {
+    return `No app port is known for the inspector on port ${port}. Pass --inspect <app port>:${port}.`;
+  }
+  const reports = evidence.inspectors.filter((r) => r.inspectorPort === port);
+  const busy = appPorts.find((appPort) => evidence.busyPorts.has(appPort));
+  let expected: string | undefined;
   if (busy !== undefined) {
-    return `Something was already listening on port ${busy} before the run, so Playwright did not start the app. Stop it and run again.`;
+    expected = reports.length ? undefined : evidence.userServers.get(port);
+    if (!expected) {
+      return (
+        `Something was already listening on port ${busy} before the run, and it could not be shown that the same ` +
+        `single process has the inspector on port ${port}. Stop it, or start it with --inspect=127.0.0.1:${port}.`
+      );
+    }
+  } else {
+    if (!reports.length) {
+      return `No Node web server started by the run listened on port ${appPorts.join(', ')}, so no inspector was opened.`;
+    }
+    if (reports.some((r) => !r.opened)) {
+      return reports.some((r) => r.opened)
+        ? `More than one process served port ${appPorts.join(', ')}, for example a cluster with several workers.`
+        : `Inspector port ${port} could not be opened. Another process may be using it.`;
+    }
+    if (new Set(reports.map((r) => r.id)).size > 1) {
+      return 'The server was restarted during the run, or more than one process served it.';
+    }
+    expected = reports[0]!.id;
   }
-  const reports = evidence.inspectors.filter((r) => ports.includes(r.inspectorPort));
-  if (!reports.length) {
-    return `No Node web server started by the run listened on port ${appPorts.join(', ')}, so no inspector was opened.`;
+  const checks = evidence.seen.filter((s) => s.endpoint === endpoint);
+  if (checks.some((s) => [...s.before, ...s.after].some((id) => id !== expected))) {
+    return `Another process answered on inspector port ${port}.`;
   }
-  if (!reports.some((r) => r.opened)) {
-    return `Inspector port ${reports[0]!.inspectorPort} could not be opened. Another process may be using it.`;
+  if (checks.some((s) => s.before.length && s.after.length)) return undefined;
+  if (evidence.holdTimedOut) {
+    return (
+      'Reading its coverage takes longer than half of its gracefulShutdown timeout, so it was given up to leave the ' +
+      'server time for its own cleanup. Raise the timeout.'
+    );
   }
-  return 'The inspector was opened but nothing could be read from it. Check the Playwright output.';
+  if (evidence.exited.has(port)) return 'The server exited by itself before its coverage was read.';
+  return 'Its coverage was not read while the server was running. Check the Playwright output.';
 }

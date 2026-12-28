@@ -33,61 +33,162 @@ export async function readProject(testsDir: string): Promise<Project | undefined
 
 export interface PythonSettings {
   dataDir: string;
+  /** The same settings without our hook, for reading the data. */
   rcFile: string;
+  /** Added to the PYTHONPATH of the processes `webServer` starts, so coverage.py can load our hook. */
+  hookDir: string;
+  /** Where the hook notes each process that started measuring, and each that wrote its data at its end. */
+  markDir: string;
+  /** The Python that reads the data. */
+  python: string;
   /** For the processes `webServer` starts, and no others. */
   serverEnv: Record<string, string>;
   serverEnvRemoved: string[];
 }
 
+const HOOK = 'coverage_chimp_marker';
+
+/**
+ * A coverage.py plugin, loaded in every process that measures. It notes `start.<pid>` then, and `done.<pid>` only once
+ * the data was written as the process ended: by the normal exit, by SIGTERM, or by `os._exit`. A forked child starts
+ * again. A start with no end means data is missing, whatever the process is called.
+ */
+const HOOK_SOURCE = `import os
+
+import coverage
+
+
+def coverage_init(reg, options):
+    folder = options["folder"]
+    saved = [False]
+
+    def mark(kind):
+        # Never in the way of the process: it may outlive the run and its folder. A missing note means not measured.
+        try:
+            with open(os.path.join(folder, "%s.%d" % (kind, os.getpid())), "w"):
+                pass
+        except OSError:
+            pass
+
+    save = coverage.Coverage.save
+    finish = coverage.Coverage._atexit
+    leave = os._exit
+
+    def saving(self, *args, **kwargs):
+        result = save(self, *args, **kwargs)
+        saved[0] = True
+        return result
+
+    def finishing(self, *args, **kwargs):
+        saved[0] = False
+        finish(self, *args, **kwargs)
+        if saved[0]:
+            mark("done")
+
+    def leaving(status):
+        if saved[0]:
+            mark("done")
+        leave(status)
+
+    def forked():
+        saved[0] = False
+        mark("start")
+
+    mark("start")
+    coverage.Coverage.save = saving
+    coverage.Coverage._atexit = finishing
+    os._exit = leaving
+    os.register_at_fork(after_in_child=forked)
+`;
+
 /**
  * Our settings file replaces the project's. With the project's own, coverage.py can write only part of what ran and
- * still look complete. `sigterm` makes it write when the server is stopped.
+ * still look complete. `sigterm` makes it write when the server is stopped, and `patch = _exit` when a forked worker
+ * ends. Of the project's settings only the kind of concurrency is kept: without it gevent code is not traced.
  */
-export function writePythonSettings(runDir: string, project: Project): PythonSettings | undefined {
+export function writePythonSettings(runDir: string, project: Project, asked?: string): PythonSettings | undefined {
   const components = pythonComponents(project);
   if (!components.length) return undefined;
   const dataDir = path.join(runDir, 'python');
   fs.rmSync(dataDir, { recursive: true, force: true });
-  fs.mkdirSync(dataDir, { mode: 0o700 });
+  const hookDir = path.join(dataDir, 'hook');
+  const markDir = path.join(dataDir, 'processes');
+  for (const dir of [dataDir, hookDir, markDir]) fs.mkdirSync(dir, { mode: 0o700 });
+  fs.writeFileSync(path.join(hookDir, `${HOOK}.py`), HOOK_SOURCE);
   const dataFile = path.join(dataDir, '.coverage');
   // coverage.py reads `$` as the start of a variable.
   const value = (text: string) => text.replaceAll('$', '$$$$');
   const sources = new Set(components.flatMap((c) => c.sourceRoots.map((r) => path.resolve(project.root, r))));
+  const python = findPython(project, runDir, asked);
+  const { version, concurrency } = askCoverage(project, python);
+  const run = [
+    '[run]',
+    'sigterm = true',
+    'parallel = true',
+    `data_file = ${value(dataFile)}`,
+    'source =',
+    ...[...sources].map((source) => `    ${value(source)}`),
+    // Older versions do not know it. A forked worker is then missed, which the hook shows.
+    ...(version[0]! > 7 || (version[0] === 7 && version[1]! >= 10) ? ['patch = _exit'] : []),
+    ...(concurrency.length ? [`concurrency = ${concurrency.join(',')}`] : []),
+  ];
   const rcFile = path.join(dataDir, 'coveragerc');
-  fs.writeFileSync(
-    rcFile,
-    [
-      '[run]',
-      'sigterm = true',
-      'parallel = true',
-      `data_file = ${value(dataFile)}`,
-      'source =',
-      ...[...sources].map((source) => `    ${value(source)}`),
-      '',
-    ].join('\n'),
-  );
+  fs.writeFileSync(rcFile, [...run, ''].join('\n'));
+  const serverRc = path.join(dataDir, 'server.coveragerc');
+  fs.writeFileSync(serverRc, [...run, `plugins = ${HOOK}`, `[${HOOK}]`, `folder = ${value(markDir)}`, ''].join('\n'));
   return {
     dataDir,
     rcFile,
+    hookDir,
+    markDir,
+    python,
     // COVERAGE_RCFILE is for a server started with `coverage run`. COVERAGE_FILE wins over the settings file.
-    serverEnv: { COVERAGE_PROCESS_START: rcFile, COVERAGE_RCFILE: rcFile, COVERAGE_FILE: dataFile },
+    serverEnv: { COVERAGE_PROCESS_START: serverRc, COVERAGE_RCFILE: serverRc, COVERAGE_FILE: dataFile },
     serverEnvRemoved: ['COVERAGE_PROCESS_CONFIG'],
   };
+}
+
+/** Whether some Python process that measured did not write its data at its end. */
+export function unsavedPython({ markDir }: PythonSettings): boolean {
+  const marks = new Set(fs.readdirSync(markDir));
+  return [...marks].some((mark) => mark.startsWith('start.') && !marks.has(`done.${mark.slice('start.'.length)}`));
+}
+
+/** coverage.py's version, and the concurrency the project's own settings ask of it, if it is one we must pass on. */
+function askCoverage(project: Project, python: string): { version: number[]; concurrency: string[] } {
+  const script =
+    'import coverage; print(coverage.__version__); ' +
+    'print(",".join(coverage.Coverage().get_option("run:concurrency") or []))';
+  let version = [0, 0];
+  for (const dir of pythonFolders(project)) {
+    const asked = spawnSync(python, ['-I', '-c', script], { cwd: dir, encoding: 'utf8' });
+    if (asked.status !== 0) continue;
+    const [number = '', kinds = ''] = asked.stdout.split('\n');
+    version = number.split('.').map(Number);
+    const concurrency = kinds.split(',').filter((kind) => ['thread', 'gevent', 'eventlet', 'greenlet'].includes(kind));
+    if (concurrency.some((kind) => kind !== 'thread')) return { version, concurrency };
+  }
+  return { version, concurrency: [] };
+}
+
+/** The repo's root, and the folders from each Python source root up to it. */
+function pythonFolders(project: Project): string[] {
+  const folders = new Set<string>([project.root]);
+  for (const component of pythonComponents(project)) {
+    for (const source of component.sourceRoots) {
+      for (let dir = path.resolve(project.root, source); dir.startsWith(project.root); dir = path.dirname(dir)) {
+        if (fs.existsSync(dir)) folders.add(dir);
+        if (dir === path.dirname(dir)) break;
+      }
+    }
+  }
+  return [...folders];
 }
 
 /** The first Python that has coverage.py: the one asked for, the project's virtual environment, then `python3`. */
 function findPython(project: Project, runDir: string, asked: string | undefined): string {
   if (asked) return asked;
-  const folders = new Set<string>();
-  for (const component of pythonComponents(project)) {
-    for (const source of component.sourceRoots) {
-      for (let dir = path.resolve(project.root, source); dir.startsWith(project.root); dir = path.dirname(dir)) {
-        folders.add(dir);
-        if (dir === path.dirname(dir)) break;
-      }
-    }
-  }
-  const candidates = [...folders].flatMap((dir) => ['.venv', 'venv'].map((name) => path.join(dir, name, 'bin', 'python')));
+  const candidates = pythonFolders(project).flatMap((dir) => ['.venv', 'venv'].map((name) => path.join(dir, name, 'bin', 'python')));
   if (process.env.VIRTUAL_ENV) candidates.push(path.join(process.env.VIRTUAL_ENV, 'bin', 'python'));
   const usable = candidates.find(
     (python) => fs.existsSync(python) && spawnSync(python, ['-I', '-c', 'import coverage'], { cwd: runDir }).status === 0,
@@ -99,7 +200,6 @@ export interface Collect {
   run: ChildRun;
   project: Project;
   settings: PythonSettings;
-  python?: string;
   /** Stops the collection. */
   signal: AbortSignal;
 }
@@ -108,7 +208,7 @@ export interface Collect {
  * Runs `testchimp coverage collect` for the Python collectors, with all three URLs on our collector. It reports each
  * component's status to the collector itself. Returns what it said about the ones it could not collect.
  */
-export async function collectPython({ run, project, settings, python, signal }: Collect): Promise<Map<string, string>> {
+export async function collectPython({ run, project, settings, signal }: Collect): Promise<Map<string, string>> {
   const problems = new Map<string, string>();
   if (signal.aborted) return problems;
   const config = {
@@ -139,7 +239,7 @@ export async function collectPython({ run, project, settings, python, signal }: 
     '--config',
     path.relative(fs.realpathSync(project.root), fs.realpathSync(configFile)),
     '--python',
-    findPython(project, run.runDir, python),
+    settings.python,
   ];
   const child = spawn(process.execPath, args, {
     cwd: project.root,

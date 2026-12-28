@@ -113,21 +113,14 @@ export function groupAlive(group: number): boolean {
   }
 }
 
-export function runsPython(group: number): boolean {
-  const found = members(group);
-  // When in doubt, it may be Python.
-  return found ? found.some(({ command }) => /python/i.test(command.join(' '))) : groupAlive(group);
-}
-
 /**
- * Kills the group of a `webServer` that Playwright asked to kill and that did not stop when asked politely. Undefined if
+ * Kills the group of a `webServer` that Playwright asked to kill and that did not stop when asked politely. False if
  * there was nothing left to kill. A group keeps its number as long as it has a member, so it is still the same group.
  */
-export function forceStopGroup(group: number): { python: boolean } | undefined {
-  if (!groupAlive(group)) return undefined;
-  const python = runsPython(group);
+export function forceStopGroup(group: number): boolean {
+  if (!groupAlive(group)) return false;
   kill(-group);
-  return { python };
+  return true;
 }
 
 /** Kills the process group of a `webServer`, if its leader is still the process Playwright started. */

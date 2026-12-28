@@ -10,7 +10,9 @@ import fs = require('node:fs');
 import http = require('node:http');
 import net = require('node:net');
 import path = require('node:path');
+import collectors = require('../run/collectors.js');
 import env = require('../run/env.js');
+import inspectorClient = require('../run/inspector.js');
 import processes = require('../run/processes.js');
 
 const runDir = process.env.COVERAGE_CHIMP_RUN_DIR;
@@ -18,7 +20,7 @@ const settings: Record<string, string> = JSON.parse(process.env[env.SETTINGS_VAR
 const optionsText = process.env[env.SERVER_OPTIONS_VARIABLE];
 const options: env.ServerOptions = optionsText
   ? JSON.parse(optionsText)
-  : { inspect: [], softStop: false, serverEnv: {}, serverEnvRemoved: [], nextBrowserMaps: false };
+  : { inspect: [], endpoints: [], softStop: false, serverEnv: {}, serverEnvRemoved: [], nextBrowserMaps: false };
 
 /** How long a server gets to exit after SIGTERM. */
 const STOP_MS = 10_000;
@@ -62,32 +64,61 @@ function openFor(server: net.Server, ports: Map<number, number>): void {
   const inspectorPort = ports.get(address.port);
   if (inspectorPort === undefined) return;
   let opened = false;
+  let id: string | undefined;
   try {
     const inspector: typeof import('node:inspector') = require('node:inspector');
     // One may be open already, on the user's own port.
     if (!inspector.url()) inspector.open(inspectorPort, '127.0.0.1');
-    opened = !!inspector.url()?.includes(`:${inspectorPort}/`);
+    const url = inspector.url();
+    opened = !!url?.includes(`:${inspectorPort}/`);
+    if (opened) {
+      id = url!.slice(url!.lastIndexOf('/') + 1);
+      letGoOnExit(inspector, inspectorPort);
+    }
   } catch {
     // Node was built without an inspector.
   }
-  tell(env.INSPECTOR_ROUTE, { appPort: address.port, inspectorPort, opened });
+  tell(env.INSPECTOR_ROUTE, { appPort: address.port, inspectorPort, opened, id });
+}
+
+let exitWatched = false;
+
+/**
+ * A Node process with a client on its inspector does not exit until the client leaves. A server that exits by itself
+ * must do so as it would without us, so the client is dropped, and its coverage is lost.
+ */
+function letGoOnExit(inspector: typeof import('node:inspector'), port: number): void {
+  if (exitWatched) return;
+  exitWatched = true;
+  process.on('exit', () => {
+    note(`inspector-exit ${port}`);
+    inspector.close();
+  });
 }
 
 /** In Playwright's process only. */
 function handlePlaywright(): void {
-  const webServers = new Set<number>();
+  /** The `webServer` processes, with the command each was started with. */
+  const webServers = new Map<number, string>();
+  /** The `gracefulShutdown` timeout of each command. */
+  const timeouts = new Map<string, number>();
   const seen = { started: 0, unrecognised: false };
   guardServers(webServers, seen);
-  holdKills(webServers);
   redirectConfig();
-  (globalThis as any)[Symbol.for('coverage-chimp.check-servers')] = (config: unknown) => checkStarts(config, seen);
+  const slots = globalThis as any;
+  slots[Symbol.for('coverage-chimp.check-servers')] = (config: unknown) => checkStarts(config, seen, timeouts);
+  // For a server that is still running when the reporter ends, and so is read then.
+  slots[Symbol.for('coverage-chimp.check-inspectors')] = async () => {
+    if (coverageIsOn()) await checkedRead(async () => {});
+  };
+  holdKills(webServers, timeouts);
 }
 
 /**
  * Playwright puts the project's `webServer.env` on top of ours, which matters most for a server that is not Node and so
  * never loads this file. Only that start is changed: a process started by the project keeps exactly what it was given.
  */
-function guardServers(webServers: Set<number>, seen: { started: number; unrecognised: boolean }): void {
+function guardServers(webServers: Map<number, string>, seen: { started: number; unrecognised: boolean }): void {
   const spawn = childProcess.spawn;
   const own = env.requireOption(__filename);
   childProcess.spawn = function (this: unknown, ...args: any[]) {
@@ -107,16 +138,25 @@ function guardServers(webServers: Set<number>, seen: { started: number; unrecogn
     if (!childEnv.NODE_OPTIONS?.includes(own)) {
       childEnv.NODE_OPTIONS = [childEnv.NODE_OPTIONS, own].filter(Boolean).join(' ');
     }
+    const command = String(args[0]);
+    if (options.pythonPath) {
+      const ours = options.pythonPath;
+      childEnv.PYTHONPATH = [ours, childEnv.PYTHONPATH].filter(Boolean).join(':');
+      // A command that sets PYTHONPATH itself would drop ours, and coverage.py would not start without it.
+      args[0] = command.replace(/(^|[\s;&(])PYTHONPATH=/g, (_, before) => `${before}PYTHONPATH=${shellQuote(ours)}:`);
+    }
     args[at] = { ...spawnOptions, env: childEnv };
     seen.started++;
     const child = spawn.apply(this, args as Parameters<typeof spawn>);
     if (child.pid) {
-      webServers.add(child.pid);
+      webServers.set(child.pid, command);
       tell(env.SERVER_ROUTE, { pid: child.pid });
     }
     return child;
   } as typeof spawn;
 }
+
+const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 function startedBy(): 'webServer' | 'unrecognised' | undefined {
   const limit = Error.stackTraceLimit;
@@ -132,26 +172,47 @@ function startedBy(): 'webServer' | 'unrecognised' | undefined {
  * Called when the tests are about to begin, after every `webServer` was started or reused. A start we did not see means
  * the server got the project's settings unchanged and will be killed before anything is read from it.
  */
-function checkStarts(config: any, seen: { started: number; unrecognised: boolean }): void {
+function checkStarts(
+  config: any,
+  seen: { started: number; unrecognised: boolean },
+  timeouts: Map<string, number>,
+): void {
   // The list of servers is on Playwright's own config object, which the public one carries under a symbol.
   const internal = Object.getOwnPropertySymbols(config ?? {})
     .map((symbol) => config[symbol])
     .find((value) => Array.isArray(value?.webServers));
   const servers: any[] = internal?.webServers ?? (config?.webServer ? [config.webServer] : []);
+  for (const { command, gracefulShutdown } of servers) {
+    const timeout = gracefulShutdown?.timeout;
+    if (timeout > 0) timeouts.set(command, Math.min(timeout, timeouts.get(command) ?? Infinity));
+  }
   const missing = servers.length - seen.started;
   const reusable = servers.filter((server) => server.reuseExistingServer).length;
   if (seen.unrecognised || missing > reusable) note('unrecognised-server');
   else if (missing > 0) note('reused-server');
 }
 
+/** A server's signals, while its coverage is read. */
+interface Hold {
+  /** The signal Playwright asked for first, and when. */
+  first: NodeJS.Signals | number | undefined;
+  asked: number;
+  /** When it was passed on. */
+  released?: number;
+  /** A later signal, waiting out the time Playwright left between the two. */
+  later?: { signal: NodeJS.Signals | number | undefined };
+}
+
 /**
  * Playwright stops `webServer` before the reporter ends, so live coverage is read first. A server that writes its
  * coverage when it exits gets SIGTERM, and SIGKILL only if it is still there after ten seconds.
+ *
+ * The read never comes out of the server's time to clean up: it may take half of the `gracefulShutdown` timeout, and a
+ * SIGKILL that follows comes as long after the signal the server got as Playwright meant it to.
  */
-function holdKills(webServers: Set<number>): void {
+function holdKills(webServers: Map<number, string>, timeouts: Map<string, number>): void {
   const kill = process.kill;
-  /** Groups whose signal waits for the live coverage to be read. */
-  const held = new Map<number, NodeJS.Signals | number | undefined>();
+  const holds = new Map<number, Hold>();
   const send = (group: number, signal: NodeJS.Signals | number | undefined) => {
     try {
       if (!options.softStop || signal !== 'SIGKILL') {
@@ -168,32 +229,76 @@ function holdKills(webServers: Set<number>): void {
     const timer = setInterval(() => {
       if (processes.groupAlive(group)) {
         if (Date.now() < deadline) return;
-        const killed = processes.forceStopGroup(group);
-        if (killed) note(`force-killed ${group}${killed.python ? ' python' : ''}`);
+        if (processes.forceStopGroup(group)) note(`force-killed ${group}`);
       }
       clearInterval(timer);
     }, 100);
   };
+  const release = (group: number, hold: Hold) => {
+    if (hold.released !== undefined) return;
+    hold.released = Date.now();
+    send(group, hold.first);
+  };
 
   process.kill = function (pid: number, signal?: NodeJS.Signals | number) {
     const group = -pid;
-    if (!webServers.has(group) || signal === 0) return kill.call(process, pid, signal);
+    const command = webServers.get(group);
+    if (command === undefined || signal === 0) return kill.call(process, pid, signal);
     const exiting = !!(process as { _exiting?: boolean })._exiting;
-    // Playwright repeats itself when its own `gracefulShutdown` timeout is short: the read still comes first.
-    if (held.has(group) && !exiting) {
-      held.set(group, signal);
-    } else if (!held.delete(group) && !exiting && coverageIsOn()) {
-      held.set(group, signal);
-      readServerCoverage().finally(() => {
-        const last = held.get(group);
-        if (held.delete(group)) send(group, last);
-      });
-    } else {
+    const hold = holds.get(group);
+    if (exiting) {
+      // Nothing can be waited for any more.
+      holds.delete(group);
+      if (hold) release(group, hold);
+      send(group, signal);
+    } else if (!hold) {
+      if (!coverageIsOn()) {
+        send(group, signal);
+        return true;
+      }
+      const started: Hold = { first: signal, asked: Date.now() };
+      holds.set(group, started);
+      const timeout = timeouts.get(command);
+      const giveUp = setTimeout(() => {
+        note(`hold-timeout ${group}`);
+        release(group, started);
+      }, timeout ? timeout / 2 : STOP_MS);
+      checkedRead(readServerCoverage)
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(giveUp);
+          release(group, started);
+        });
+    } else if (signal !== hold.first) {
+      release(group, hold);
+      // As long after the signal the server got as this one came after the signal Playwright sent.
+      const wait = hold.released! - hold.asked;
+      hold.later = { signal };
+      setTimeout(() => {
+        if (!hold.later) return;
+        hold.later = undefined;
+        send(group, signal);
+      }, wait);
+    } else if (hold.released !== undefined) {
       send(group, signal);
     }
     return true;
   };
-  process.on('exit', () => held.forEach((signal, group) => send(group, signal)));
+  process.on('exit', () =>
+    holds.forEach((hold, group) => {
+      release(group, hold);
+      if (hold.later) send(group, hold.later.signal);
+    }),
+  );
+}
+
+/** Reads coverage, and notes who answered on each inspector endpoint just before and just after. */
+async function checkedRead(read: () => Promise<void>): Promise<void> {
+  const look = () => Promise.all(options.endpoints.map(inspectorClient.inspectorIds));
+  const before = await look();
+  await read();
+  const after = await look();
+  options.endpoints.forEach((endpoint, i) => note(`seen ${JSON.stringify({ endpoint, before: before[i], after: after[i] })}`));
 }
 
 function coverageIsOn(): boolean {
@@ -210,6 +315,7 @@ async function readServerCoverage(): Promise<void> {
  * Changes to `.testchimp/coverage.json` as the reporter reads it. The file is never written.
  * - Next.js `output: 'standalone'` runs from a copy of the build, so map it back to the repo.
  * - coverage.py data goes to the run folder.
+ * - Collectors we do not support are left out, so that nothing touches their folders.
  */
 function redirectConfig(): void {
   const read = fs.readFileSync;
@@ -221,7 +327,9 @@ function redirectConfig(): void {
       const standalone = path.join(root, '.next', 'standalone');
       const config = JSON.parse(String(content));
       for (const component of config.components) {
-        for (const collector of component.collectors ?? []) {
+        // The reporter deletes old data files of collectors it expects to fill. We cannot fill these.
+        component.collectors = (component.collectors ?? []).filter((c: any) => !collectors.isUnsupported(c));
+        for (const collector of component.collectors) {
           if (collector.type === 'node-inspector' && fs.existsSync(standalone)) {
             collector.pathMap = { [standalone]: '.', ...collector.pathMap };
           } else if (collector.type === 'coverage-py' && !collector.container && options.pythonDataDir) {

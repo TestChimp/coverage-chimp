@@ -7,11 +7,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
 import { startCollector, type Collector } from './collector.js';
-import { collectorResults, type CollectorResult } from './collectors.js';
-import { collectPython, readProject, writePythonSettings } from './deferred.js';
+import { collectorResults, parseEndpoint, type CollectorResult, type Seen } from './collectors.js';
+import { collectPython, readProject, unsavedPython, writePythonSettings, type Project } from './deferred.js';
 import { childEnv, SERVER_OPTIONS_VARIABLE, type ServerOptions } from './env.js';
+import { userServerId } from './owner.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
-import { forceStopGroup, groupAlive, runsPython, startTime, stopPlaywright, stopServer } from './processes.js';
+import { forceStopGroup, groupAlive, startTime, stopPlaywright, stopServer } from './processes.js';
 import { copyCachedTools, prepareRunDir, removeRawData } from './runDir.js';
 
 export interface RunOptions {
@@ -131,13 +132,17 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     });
     copyCachedTools(runDir);
     const project = await readProject(testsDir);
-    const python = project && writePythonSettings(runDir, project);
+    const python = project && writePythonSettings(runDir, project, options.python);
     const busyPorts = new Set<number>();
     for (const { appPort } of options.inspect) if (await listening(appPort)) busyPorts.add(appPort);
+    const endpoints = nodeEndpoints(project);
+    const userServers = await findUserServers(options.inspect, busyPorts, endpoints);
     const run = { runDir, batchId, collectorUrl: collector.url };
     const env = childEnv({ ...run, preload: beside('preload.cjs'), reporter: beside('reporter.cjs') });
     const serverOptions: ServerOptions = {
       inspect: options.inspect,
+      endpoints,
+      pythonPath: python?.hookDir,
       softStop: options.softStop && !!python,
       serverEnv: python?.serverEnv ?? {},
       serverEnvRemoved: python?.serverEnvRemoved ?? [],
@@ -156,18 +161,20 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     clean ||= completed && !end.killedBy;
 
     // A server that was asked to stop may still be writing its data.
-    let pythonKilled = matches(preloadLog, /^\d+ force-killed \d+ python$/gm).length > 0;
+    let killed = logged(preloadLog, /^\d+ force-killed /m);
     for (const { group, since } of softStopped()) {
       while (groupAlive(group) && Date.now() < since + STOP_MS && !force.signal.aborted) await sleep(100);
-      pythonKilled = !!forceStopGroup(group)?.python || pythonKilled;
+      killed = forceStopGroup(group) || killed;
       settled.add(group);
     }
-    const stillRunning = !!python && [...servers.keys()].some((group) => runsPython(group));
+    const stillRunning = () => [...servers.keys()].some(groupAlive);
+    const unsaved = !!python && unsavedPython(python);
+    const pythonCutShort = !unsaved ? undefined : killed ? 'killed' : stillRunning() ? 'running' : 'unsaved';
 
     const finished = completed && !end.killedBy && !interrupted;
     const problems =
       project && python && finished
-        ? await collectPython({ run, project, settings: python, python: options.python, signal: interrupt.signal })
+        ? await collectPython({ run, project, settings: python, signal: interrupt.signal })
         : new Map<string, string>();
 
     const result: RunResult = {
@@ -181,9 +188,13 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
         inspect: options.inspect,
         busyPorts,
         inspectors: collector.inspectors(),
+        userServers,
+        seen: matches(preloadLog, /^\d+ seen (\{.*\})$/gm).map(([, json]) => JSON.parse(json!) as Seen),
+        exited: new Set(matches(preloadLog, /^\d+ inspector-exit (\d+)$/gm).map(([, port]) => Number(port))),
+        holdTimedOut: logged(preloadLog, /^\d+ hold-timeout /m),
         closed: collector.closed(),
         serverCodeRan: collector.serverCodeRan(),
-        pythonCutShort: pythonKilled ? 'killed' : stillRunning ? 'running' : undefined,
+        pythonCutShort,
         problems,
         jacocoRefused: logged(preloadLog, /^\d+ refused download /m),
       }),
@@ -201,6 +212,29 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       for (const signal of SIGNALS) process.off(signal, stop);
     }
   }
+}
+
+function nodeEndpoints(project: Project | undefined): string[] {
+  const collectors = (project?.config.components ?? []).flatMap((c) => c.collectors);
+  return [...new Set(collectors.flatMap((c) => (c.type === 'node-inspector' ? c.endpoints : [])))];
+}
+
+/** The inspector ids of servers that were running before the run and can be shown to be the app, by inspector port. */
+async function findUserServers(
+  inspect: RunOptions['inspect'],
+  busyPorts: Set<number>,
+  endpoints: string[],
+): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
+  for (const { appPort, inspectorPort } of inspect) {
+    if (!busyPorts.has(appPort)) continue;
+    for (const endpoint of endpoints) {
+      if (parseEndpoint(endpoint)?.port !== inspectorPort) continue;
+      const id = await userServerId(appPort, endpoint);
+      if (id) found.set(inspectorPort, id);
+    }
+  }
+  return found;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

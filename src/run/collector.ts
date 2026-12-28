@@ -22,6 +22,8 @@ export interface InspectorReport {
   appPort: number;
   inspectorPort: number;
   opened: boolean;
+  /** Of the inspector that was opened. No other process has the same. */
+  id?: string;
 }
 
 export interface Collector {
@@ -99,9 +101,13 @@ export async function startCollector(logFile: string, events: CollectorEvents): 
       const route = url.split('?')[0]!;
       if (route.endsWith('/complete_batch_invocation')) completed = true;
       if (route.endsWith('/coverage/batch_close')) {
+        // A component may have two collectors of one type, which are told apart by nothing: the worst one counts.
+        const now = new Map<string, CollectorStatus>();
         for (const c of (body as { collectors?: CollectorStatus[] }).collectors ?? []) {
-          closed.set(`${c.componentName}\n${c.collectorType}`, c);
+          const key = `${c.componentName}\n${c.collectorType}`;
+          if ((now.get(key)?.status ?? 'CODE_COLLECTOR_OK') === 'CODE_COLLECTOR_OK') now.set(key, c);
         }
+        for (const [key, c] of now) closed.set(key, c);
       }
       if (route.endsWith('/ingest_code_function_evidence')) {
         for (const e of (body as { evidence?: Evidence[] }).evidence ?? []) {

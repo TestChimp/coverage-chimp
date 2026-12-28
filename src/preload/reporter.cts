@@ -12,4 +12,9 @@ module.exports = class extends Reporter {
     (globalThis as any)[Symbol.for('coverage-chimp.check-servers')]?.(config);
     return super.onBegin(config, suite);
   }
+
+  async onEnd(result: unknown) {
+    await (globalThis as any)[Symbol.for('coverage-chimp.check-inspectors')]?.();
+    return super.onEnd(result);
+  }
 };

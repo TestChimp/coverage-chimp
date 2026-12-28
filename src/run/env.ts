@@ -18,6 +18,10 @@ export const INSPECTOR_ROUTE = '/coverage-chimp/inspector';
 export interface ServerOptions {
   /** The server that listens on `appPort` opens its inspector on `inspectorPort`. */
   inspect: { appPort: number; inspectorPort: number }[];
+  /** Every node-inspector endpoint of the project, for checking who answers on it. */
+  endpoints: string[];
+  /** Holds what tells coverage.py processes' ends apart. Added to the PYTHONPATH of `webServer` processes. */
+  pythonPath?: string;
   /** Stop servers with SIGTERM before SIGKILL, for those that write their coverage when they exit. */
   softStop: boolean;
   /** Added to the environment of `webServer` processes only. */
