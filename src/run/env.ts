@@ -9,6 +9,26 @@ export const SETTINGS_VARIABLE = 'COVERAGE_CHIMP_SETTINGS';
 /** Where the preload tells the collector that Playwright started a server. */
 export const SERVER_ROUTE = '/coverage-chimp/server';
 
+/** How the CLI tells the preload what to do about servers. */
+export const SERVER_OPTIONS_VARIABLE = 'COVERAGE_CHIMP_SERVER_OPTIONS';
+
+/** Where the preload says whether it opened an inspector in a server. */
+export const INSPECTOR_ROUTE = '/coverage-chimp/inspector';
+
+export interface ServerOptions {
+  /** The server that listens on `appPort` opens its inspector on `inspectorPort`. */
+  inspect: { appPort: number; inspectorPort: number }[];
+  /** Stop servers with SIGTERM before SIGKILL, for those that write their coverage when they exit. */
+  softStop: boolean;
+  /** Added to the environment of `webServer` processes only. */
+  serverEnv: Record<string, string>;
+  /** Removed from it. */
+  serverEnvRemoved: string[];
+  /** Where coverage.py data goes instead of the folder in the project's `coverage.json`. */
+  pythonDataDir?: string;
+  nextBrowserMaps: boolean;
+}
+
 /** The only setting of TestChimp's that its reporter has to write itself during a run. */
 const REPORTER_WRITES = ['TESTCHIMP_CODE_COVERAGE_ACTIVE'];
 
@@ -28,10 +48,10 @@ export interface ChildRun {
   runDir: string;
   batchId: string;
   collectorUrl: string;
-  /** Absolute path of the preload. */
-  preload: string;
+  /** Absolute path of the preload. Left out for processes of our own that are not part of the test run. */
+  preload?: string;
   /** Absolute path of the reporter added beside the project's own. */
-  reporter: string;
+  reporter?: string;
 }
 
 /** A `--require` option for NODE_OPTIONS. Node reads backslash escapes inside double quotes. */
@@ -66,9 +86,9 @@ export function childEnv(run: ChildRun, inherited: NodeJS.ProcessEnv = process.e
   env.NO_PROXY = direct;
   env.no_proxy = direct;
 
-  env.NODE_OPTIONS = [env.NODE_OPTIONS, requireOption(run.preload)].filter(Boolean).join(' ');
+  if (run.preload) env.NODE_OPTIONS = [env.NODE_OPTIONS, requireOption(run.preload)].filter(Boolean).join(' ');
   env.COVERAGE_CHIMP_RUN_DIR = run.runDir;
-  env.PW_TEST_REPORTER = run.reporter;
+  if (run.reporter) env.PW_TEST_REPORTER = run.reporter;
   // An HTML report that opens a browser and waits would hang the run.
   env.PLAYWRIGHT_HTML_OPEN = 'never';
   env.PW_TEST_HTML_REPORT_OPEN = 'never';

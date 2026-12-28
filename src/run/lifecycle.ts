@@ -2,21 +2,32 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
 import { startCollector, type Collector } from './collector.js';
-import { childEnv } from './env.js';
+import { collectorResults, type CollectorResult } from './collectors.js';
+import { collectPython, readProject, writePythonSettings } from './deferred.js';
+import { childEnv, SERVER_OPTIONS_VARIABLE, type ServerOptions } from './env.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
-import { startTime, stopPlaywright, stopServer } from './processes.js';
+import { forceStopGroup, groupAlive, runsPython, startTime, stopPlaywright, stopServer } from './processes.js';
 import { copyCachedTools, prepareRunDir, removeRawData } from './runDir.js';
 
 export interface RunOptions {
   testsDir: string;
   runDir: string;
   playwrightArgs: string[];
-  /** Servers to measure. Not used yet. */
+  /** The Node server that listens on `appPort` opens its inspector on `inspectorPort`. */
   inspect: { appPort: number; inspectorPort: number }[];
+  /**
+   * Stop servers with SIGTERM, and SIGKILL ten seconds later, when a collector only gets its data as the server exits.
+   */
+  softStop: boolean;
+  /** Turn on browser source maps in a `next build` that runs inside the run. */
+  nextBrowserMaps?: boolean;
+  /** The Python that has coverage.py, to read what a Python server wrote. */
+  python?: string;
   /** Keep stdout free for the caller. */
   outputToStderr?: boolean;
   /**
@@ -37,16 +48,20 @@ export interface RunResult {
   wrapped: boolean;
   /** Whether Playwright got to the end of its run. */
   completed: boolean;
-  /** Components that could not be measured, for reasons we know. */
-  notMeasured: { component: string; reason: string }[];
+  /** One per collector in `.testchimp/coverage.json`. */
+  collectors: CollectorResult[];
+  /** Playwright started a `webServer` in a way we do not know, so we could neither clean it nor read it. */
+  unrecognisedServer: boolean;
   collectorLog: string;
 }
 
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const;
 
-const NO_JACOCO =
-  'The JaCoCo tool is not on this machine and Coverage Chimp does not download anything. ' +
-  'Put jacococli in ~/.testchimp/tools to measure Java.';
+/** A second signal within this time is the same Ctrl+C, passed on twice. */
+const SAME_SIGNAL_MS = 500;
+
+/** How long a server gets to exit after SIGTERM, as in the preload. */
+const STOP_MS = 10_000;
 
 export async function runSuite(options: RunOptions): Promise<RunResult> {
   const testsDir = path.resolve(options.testsDir);
@@ -67,24 +82,41 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
   let clean = false;
   /** The `webServer` processes, kept here because the run folder may be what failed. */
   const servers = new Map<number, string | undefined>();
-  let interrupted = false;
+  /** When the first signal came, or 0. */
+  let interrupted = 0;
+  /** Aborted by the first signal, and by the second one. */
+  const interrupt = new AbortController();
+  const force = new AbortController();
   const stop = () => {
-    interrupted = true;
-    // As Ctrl+C, so Playwright can finish its reports.
-    if (running) signalInterrupt(child!.pid!);
-  };
-  // Synchronous, because it also runs when the process is going down with an error.
-  const abandon = () => {
-    const steps: (() => void)[] = [];
-    if (child && !clean) {
-      clean = true;
-      const group = child.pid!;
-      steps.push(() => stopPlaywright(group));
-      for (const [pid, started] of servers) steps.push(() => stopServer(pid, started));
+    if (!interrupted) {
+      interrupted = Date.now();
+      interrupt.abort();
+      // As Ctrl+C, so Playwright can finish its reports.
+      if (running) signalInterrupt(child!.pid!);
+    } else if (Date.now() - interrupted > SAME_SIGNAL_MS && !force.signal.aborted) {
+      force.abort();
+      stopProcesses();
     }
-    if (!keepRaw) steps.push(() => removeRawData(runDir));
-    everyStep(steps);
   };
+  /** Groups already seen to the end, whose number may since belong to someone else. */
+  const settled = new Set<number>();
+  /** The servers the preload asked to stop politely, and when. */
+  const softStopped = () =>
+    matches(preloadLog, /^\d+ soft-stop (\d+) (\d+)$/gm)
+      .map(([, group, since]) => ({ group: Number(group), since: Number(since) }))
+      .filter(({ group }) => servers.has(group) && !settled.has(group));
+  // Synchronous, because they also run when the process is going down with an error.
+  const stopProcesses = () => {
+    const unclean = !!child && !clean;
+    clean ||= unclean;
+    everyStep([
+      ...(unclean ? [() => stopPlaywright(child!.pid!)] : []),
+      // Playwright meant to kill these, even though the process that led each may be gone.
+      () => softStopped().forEach(({ group }) => forceStopGroup(group)),
+      ...(unclean ? [...servers].map(([pid, started]) => () => stopServer(pid, started)) : []),
+    ]);
+  };
+  const abandon = () => everyStep([stopProcesses, ...(keepRaw ? [] : [() => removeRawData(runDir)])]);
   let fail!: (error: Error) => void;
   const failure = new Promise<never>((_, reject) => (fail = reject));
   failure.catch(() => {});
@@ -98,13 +130,21 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       onServer: (pid) => servers.set(pid, startTime(pid)),
     });
     copyCachedTools(runDir);
-    const env = childEnv({
-      runDir,
-      batchId,
-      collectorUrl: collector.url,
-      preload: beside('preload.cjs'),
-      reporter: beside('reporter.cjs'),
-    });
+    const project = await readProject(testsDir);
+    const python = project && writePythonSettings(runDir, project);
+    const busyPorts = new Set<number>();
+    for (const { appPort } of options.inspect) if (await listening(appPort)) busyPorts.add(appPort);
+    const run = { runDir, batchId, collectorUrl: collector.url };
+    const env = childEnv({ ...run, preload: beside('preload.cjs'), reporter: beside('reporter.cjs') });
+    const serverOptions: ServerOptions = {
+      inspect: options.inspect,
+      softStop: options.softStop && !!python,
+      serverEnv: python?.serverEnv ?? {},
+      serverEnvRemoved: python?.serverEnvRemoved ?? [],
+      pythonDataDir: python?.dataDir,
+      nextBrowserMaps: !!options.nextBrowserMaps,
+    };
+    env[SERVER_OPTIONS_VARIABLE] = JSON.stringify(serverOptions);
     // Playwright empties its output folder when it starts, so give it one outside the repo.
     const args = [`--output=${path.join(runDir, 'test-results')}`, ...options.playwrightArgs];
     if (interrupted) throw new CliError('The run was interrupted before it started.', 130);
@@ -113,19 +153,40 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     const end = await Promise.race([ended(child), failure]);
     running = false;
     const completed = collector.completed();
-    clean = completed && !end.killedBy;
+    clean ||= completed && !end.killedBy;
+
+    // A server that was asked to stop may still be writing its data.
+    let pythonKilled = matches(preloadLog, /^\d+ force-killed \d+ python$/gm).length > 0;
+    for (const { group, since } of softStopped()) {
+      while (groupAlive(group) && Date.now() < since + STOP_MS && !force.signal.aborted) await sleep(100);
+      pythonKilled = !!forceStopGroup(group)?.python || pythonKilled;
+      settled.add(group);
+    }
+    const stillRunning = !!python && [...servers.keys()].some((group) => runsPython(group));
+
+    const finished = completed && !end.killedBy && !interrupted;
+    const problems =
+      project && python && finished
+        ? await collectPython({ run, project, settings: python, python: options.python, signal: interrupt.signal })
+        : new Map<string, string>();
+
     const result: RunResult = {
       ...end,
-      interrupted,
+      interrupted: !!interrupted,
       batchId,
       wrapped: logged(preloadLog, /^\d+ wrapped in worker /m),
       completed,
-      notMeasured: logged(preloadLog, /^\d+ refused download /m)
-        ? collector
-            .closed()
-            .filter((c) => c.collectorType === 'jacoco-tcp' && c.status !== 'CODE_COLLECTOR_OK')
-            .map((c) => ({ component: c.componentName, reason: NO_JACOCO }))
-        : [],
+      unrecognisedServer: logged(preloadLog, /^\d+ unrecognised-server$/m),
+      collectors: collectorResults(project, {
+        inspect: options.inspect,
+        busyPorts,
+        inspectors: collector.inspectors(),
+        closed: collector.closed(),
+        serverCodeRan: collector.serverCodeRan(),
+        pythonCutShort: pythonKilled ? 'killed' : stillRunning ? 'running' : undefined,
+        problems,
+        jacocoRefused: logged(preloadLog, /^\d+ refused download /m),
+      }),
       collectorLog,
     };
     await options.consume?.(result);
@@ -140,6 +201,24 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       for (const signal of SIGNALS) process.off(signal, stop);
     }
   }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Whether something accepts connections on this port of this machine. */
+async function listening(port: number): Promise<boolean> {
+  const probe = (host: string) =>
+    new Promise<boolean>((resolve) => {
+      const socket = net.connect({ port, host, timeout: 1000 });
+      const done = (answer: boolean) => {
+        socket.destroy();
+        resolve(answer);
+      };
+      socket.on('connect', () => done(true));
+      socket.on('error', () => done(false));
+      socket.on('timeout', () => done(false));
+    });
+  return (await Promise.all([probe('127.0.0.1'), probe('::1')])).includes(true);
 }
 
 /** Cleaning up goes on when one step of it fails. */
@@ -175,5 +254,17 @@ function signalInterrupt(group: number): void {
 
 /** What the preload noted during the run. Only a wrap in a worker counts, because that is where tests run. */
 function logged(preloadLog: string, line: RegExp): boolean {
-  return fs.existsSync(preloadLog) && line.test(fs.readFileSync(preloadLog, 'utf8'));
+  return line.test(readText(preloadLog));
+}
+
+function matches(preloadLog: string, line: RegExp): RegExpExecArray[] {
+  return [...readText(preloadLog).matchAll(line)];
+}
+
+function readText(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
 }

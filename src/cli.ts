@@ -6,13 +6,19 @@ import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
 import { defaultRunsDir } from './run/runDir.js';
 
-const USAGE = `Usage: coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]`;
+const USAGE = `Usage: coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]
+  --inspect <app port>:<inspector port>  measure the Node server on that port (repeat for more servers)
+  --python <path>                        the Python that has coverage.py
+  --next-browser-maps                    browser source maps for a "next build" inside the run`;
 
 interface Command {
   testsDir: string;
   runDir: string;
   playwrightArgs: string[];
   json: boolean;
+  inspect: { appPort: number; inspectorPort: number }[];
+  python?: string;
+  nextBrowserMaps: boolean;
 }
 
 function parse(argv: string[]): Command {
@@ -23,7 +29,14 @@ function parse(argv: string[]): Command {
     parsed = parseArgs({
       args: own,
       allowPositionals: true,
-      options: { tests: { type: 'string' }, 'run-dir': { type: 'string' }, json: { type: 'boolean' } },
+      options: {
+        tests: { type: 'string' },
+        'run-dir': { type: 'string' },
+        json: { type: 'boolean' },
+        inspect: { type: 'string', multiple: true },
+        python: { type: 'string' },
+        'next-browser-maps': { type: 'boolean' },
+      },
     });
   } catch (error) {
     throw new CliError(`${(error as Error).message}\n${USAGE}`, 2);
@@ -35,7 +48,16 @@ function parse(argv: string[]): Command {
     runDir: values['run-dir'] ?? defaultRunDir(),
     playwrightArgs: split < 0 ? [] : argv.slice(split + 1),
     json: !!values.json,
+    inspect: (values.inspect ?? []).map(parseInspect),
+    python: values.python,
+    nextBrowserMaps: !!values['next-browser-maps'],
   };
+}
+
+function parseInspect(value: string): { appPort: number; inspectorPort: number } {
+  const [, appPort, inspectorPort] = /^(\d{1,5}):(\d{1,5})$/.exec(value) ?? [];
+  if (!appPort) throw new CliError(`--inspect needs <app port>:<inspector port>, not "${value}".\n${USAGE}`, 2);
+  return { appPort: Number(appPort), inspectorPort: Number(inspectorPort) };
 }
 
 function defaultRunDir(): string {
@@ -51,6 +73,12 @@ function failure(result: RunResult): string | undefined {
   }
   if (!result.wrapped) {
     return 'Nothing was measured: our hooks did not load into any test. Check the Playwright output above.';
+  }
+  if (result.unrecognisedServer) {
+    return (
+      'Playwright started your web server in a way Coverage Chimp does not recognise, so it was not measured and may ' +
+      "have had your project's own TestChimp settings. This Playwright version is not supported yet."
+    );
   }
   if (!result.completed) {
     return 'Playwright stopped before it finished its run, so there is no report. Check the Playwright output above.';
@@ -71,7 +99,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     if (process.platform === 'win32') throw new CliError('Windows is not supported yet.', 1);
     const command = parse(argv);
-    const result = await runSuite({ ...command, inspect: [], outputToStderr: command.json });
+    const result = await runSuite({ ...command, softStop: true, outputToStderr: command.json });
     const error = failure(result);
     report({
       ok: !error,
@@ -81,12 +109,12 @@ async function main(argv: string[]): Promise<number> {
       playwrightExitCode: result.exitCode,
       interrupted: result.interrupted,
       wrapped: result.wrapped,
-      notMeasured: result.notMeasured,
+      collectors: result.collectors,
       // The log is gone by now unless it was asked for.
       ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });
-    for (const { component, reason } of result.notMeasured) {
-      process.stderr.write(`\n${component} was not measured. ${reason}\n`);
+    for (const { component, type, reason } of result.collectors) {
+      if (reason) process.stderr.write(`\n${component} (${type}) was not measured. ${reason}\n`);
     }
     process.stderr.write(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
     if (result.interrupted) return 130;

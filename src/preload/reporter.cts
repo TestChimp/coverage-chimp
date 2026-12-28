@@ -5,4 +5,11 @@
 require('@testchimp/playwright/reporter');
 
 const ours = (globalThis as any)[Symbol.for('coverage-chimp.reporter')];
-module.exports = ours?.default ?? ours?.TestChimpReporter ?? ours;
+const Reporter = ours?.default ?? ours?.TestChimpReporter ?? ours;
+
+module.exports = class extends Reporter {
+  onBegin(config: unknown, suite: unknown) {
+    (globalThis as any)[Symbol.for('coverage-chimp.check-servers')]?.(config);
+    return super.onBegin(config, suite);
+  }
+};

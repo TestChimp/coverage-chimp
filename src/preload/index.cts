@@ -1,16 +1,17 @@
 /**
  * Loaded with `NODE_OPTIONS=--require` into every Node process of a measured run. It puts TestChimp's fixtures on
- * Playwright's `test` without any change to the project. Server handling will be required from here too.
+ * Playwright's `test` without any change to the project. What concerns servers is in `servers.cts`.
  */
 import childProcess = require('node:child_process');
-import fs = require('node:fs');
-import http = require('node:http');
 import Module = require('node:module');
 import path = require('node:path');
 import url = require('node:url');
 import workerThreads = require('node:worker_threads');
 import env = require('../run/env.js');
 import hooks = require('./rewrite.cjs');
+import servers = require('./servers.cjs');
+
+const { note } = servers;
 
 const runDir = process.env.COVERAGE_CHIMP_RUN_DIR;
 const settings: Record<string, string> = JSON.parse(process.env[env.SETTINGS_VARIABLE] ?? '{}');
@@ -22,15 +23,29 @@ const PLAYWRIGHT_TEST = /[\\/]node_modules[\\/]playwright[\\/]test\.js$/;
 const TESTCHIMP_RUNTIME = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]runtime\.js$/;
 const TESTCHIMP_REPORTER = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]reporter\.js$/;
 
-// Node runs this file again in its module loader thread, the one thread that has no script of its own.
+/**
+ * Playwright's runner, workers and loaders. The other Node processes of a run are the project's own, its servers among
+ * them, and keep their own `fetch` and module loading.
+ */
+const inPlaywright = /[\\/]node_modules[\\/](@playwright[\\/]test|playwright)[\\/]/.test(process.argv[1] ?? '');
+
+/** Set while our loader thread is created, which gets a copy of the environment and has no script to tell by. */
+const LOADER_THREAD = 'COVERAGE_CHIMP_LOADER_THREAD';
+
+// Node runs this file again in its module loader thread.
 if (runDir) {
-  hookEsm();
   if (workerThreads.isMainThread) {
     pinSettings();
-    refuseDownloads();
+    if (inPlaywright) {
+      hookEsm();
+      refuseDownloads();
+      servers.handlePlaywright();
+      keepPreloadInWorkers();
+    }
     hookLoad();
-    keepPreloadInWorkers();
-    guardServers();
+    servers.openInspectors();
+  } else if (process.env[LOADER_THREAD]) {
+    hookEsm();
   }
 }
 
@@ -72,9 +87,11 @@ function hookEsm(): void {
   // some releases (seen on 22.15.0).
   if (registerHooks && Number.parseInt(process.versions.node, 10) >= 25) {
     if (main) registerHooks({ load: (moduleUrl, context, next) => hooks.rewrite(moduleUrl, next(moduleUrl, context)) });
-  } else if (register && (main || process.argv[1] === undefined)) {
+  } else if (register) {
     // The loader thread too: Node 20 hangs on an ES module config when only the main thread registers.
+    if (main) process.env[LOADER_THREAD] = '1';
     register(url.pathToFileURL(path.join(__dirname, 'esm-hooks.mjs')));
+    if (main) delete process.env[LOADER_THREAD];
   }
 }
 
@@ -86,6 +103,7 @@ function hookLoad(): void {
 
   prototype.load = function (this: { exports: any }, filename: string) {
     load.call(this as never, filename);
+    this.exports = servers.nextBrowserMaps(filename, this.exports);
     if (TESTCHIMP_RUNTIME.test(filename)) {
       // A suite that installs TestChimp itself would add every fixture twice and lose most browser coverage.
       if (filename === require.resolve('@testchimp/playwright/runtime')) install = this.exports.installTestChimp;
@@ -133,55 +151,4 @@ function keepPreloadInWorkers(): void {
     }
     return fork.apply(this, args as Parameters<typeof fork>);
   } as typeof fork;
-}
-
-/**
- * Playwright puts the project's `webServer.env` on top of ours, which matters most for a server that is not Node and so
- * never loads this file. Only that start is changed: a process started by the project keeps exactly what it was given.
- */
-function guardServers(): void {
-  const spawn = childProcess.spawn;
-  const own = env.requireOption(__filename);
-  childProcess.spawn = function (this: unknown, ...args: any[]) {
-    const at = Array.isArray(args[1]) ? 2 : 1;
-    const options = args[at];
-    if (!options?.env || !options.shell || !isWebServerStart()) {
-      return spawn.apply(this, args as Parameters<typeof spawn>);
-    }
-    // Not a spread: inherited properties are part of an environment too.
-    const childEnv: NodeJS.ProcessEnv = {};
-    for (const name in options.env) childEnv[name] = options.env[name];
-    env.applySettings(childEnv, settings);
-    if (!childEnv.NODE_OPTIONS?.includes(own)) {
-      childEnv.NODE_OPTIONS = [childEnv.NODE_OPTIONS, own].filter(Boolean).join(' ');
-    }
-    args[at] = { ...options, env: childEnv };
-    const child = spawn.apply(this, args as Parameters<typeof spawn>);
-    if (child.pid) reportServer(child.pid);
-    return child;
-  } as typeof spawn;
-}
-
-function isWebServerStart(): boolean {
-  const limit = Error.stackTraceLimit;
-  Error.stackTraceLimit = 10;
-  const stack = new Error().stack ?? '';
-  Error.stackTraceLimit = limit;
-  return /\bWebServerPlugin\._startProcess \(.*[\\/]node_modules[\\/]playwright[\\/]lib[\\/]/.test(stack);
-}
-
-/** The CLI keeps the pid in memory, to stop the server if Playwright cannot. */
-function reportServer(pid: number): void {
-  const report = http.request(`${settings.TESTCHIMP_INGRESS_URL}${env.SERVER_ROUTE}`, { method: 'POST' });
-  report.on('error', () => {});
-  report.on('response', (response) => response.resume());
-  report.end(JSON.stringify({ pid }));
-}
-
-function note(line: string): void {
-  try {
-    fs.appendFileSync(path.join(runDir!, 'preload.log'), `${process.pid} ${line}\n`);
-  } catch {
-    // The run folder is gone, for example in a server that outlived the run.
-  }
 }

@@ -67,10 +67,13 @@ function psMembers(group: number): Member[] | undefined {
   });
 }
 
+/** Node's own, taken before the preload wraps it, so that our kill is never taken for one of Playwright's. */
+const systemKill = process.kill;
+
 /** Kills a process, or with a negative number a process group. */
 export function kill(pid: number): void {
   try {
-    process.kill(pid, 'SIGKILL');
+    systemKill.call(process, pid, 'SIGKILL');
   } catch {
     // Already gone.
   }
@@ -96,6 +99,35 @@ export function stopPlaywright(group: number): void {
     if (member.pid === group || PLAYWRIGHT.test(member.command.join(' '))) kill(member.pid);
     else leftRunning(member);
   }
+}
+
+/** Whether a process group still has a running member. */
+export function groupAlive(group: number): boolean {
+  const found = members(group);
+  if (found) return found.length > 0;
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function runsPython(group: number): boolean {
+  const found = members(group);
+  // When in doubt, it may be Python.
+  return found ? found.some(({ command }) => /python/i.test(command.join(' '))) : groupAlive(group);
+}
+
+/**
+ * Kills the group of a `webServer` that Playwright asked to kill and that did not stop when asked politely. Undefined if
+ * there was nothing left to kill. A group keeps its number as long as it has a member, so it is still the same group.
+ */
+export function forceStopGroup(group: number): { python: boolean } | undefined {
+  if (!groupAlive(group)) return undefined;
+  const python = runsPython(group);
+  kill(-group);
+  return { python };
 }
 
 /** Kills the process group of a `webServer`, if its leader is still the process Playwright started. */

@@ -9,7 +9,7 @@ const MARKER = '.coverage-chimp-run';
 
 /** Everything holding values from the run: what the tests sent us and what the TestChimp packages left behind. */
 // `test-results` is where we point Playwright's output: its traces and error files can hold bodies, tokens and source.
-const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results'];
+const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results', 'python', 'tmp'];
 
 export function defaultRunsDir(): string {
   return path.join(os.homedir(), '.coverage-chimp', 'runs');

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import zlib from 'node:zlib';
-import { SERVER_ROUTE } from './env.js';
+import { INSPECTOR_ROUTE, SERVER_ROUTE } from './env.js';
 
 export interface CollectorStatus {
   componentName: string;
@@ -11,12 +11,28 @@ export interface CollectorStatus {
   status: string;
 }
 
+interface Evidence {
+  componentName: string;
+  side: string;
+  coveredRelLines: number[];
+}
+
+/** What the preload said when a server listened on an app port. */
+export interface InspectorReport {
+  appPort: number;
+  inspectorPort: number;
+  opened: boolean;
+}
+
 export interface Collector {
   url: string;
   /** Whether Playwright reported the end of its run. */
   completed(): boolean;
-  /** What the reporter said about each coverage collector when it closed the batch. */
+  /** The last status given for each coverage collector when a batch was closed. */
   closed(): CollectorStatus[];
+  inspectors(): InspectorReport[];
+  /** Components whose server evidence has at least one covered line. */
+  serverCodeRan(): Set<string>;
   close(): Promise<void>;
 }
 
@@ -48,7 +64,9 @@ export async function startCollector(logFile: string, events: CollectorEvents): 
   fs.writeFileSync(logFile, '', { mode: 0o600 });
   fs.chmodSync(logFile, 0o600);
   let completed = false;
-  let closed: CollectorStatus[] = [];
+  const closed = new Map<string, CollectorStatus>();
+  const inspectors: InspectorReport[] = [];
+  const serverCodeRan = new Set<string>();
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
     const upload = url.split('?')[0]!.endsWith(UPLOAD);
@@ -66,6 +84,11 @@ export async function startCollector(logFile: string, events: CollectorEvents): 
         res.end();
         return;
       }
+      if (url === INSPECTOR_ROUTE) {
+        inspectors.push(body as InspectorReport);
+        res.end();
+        return;
+      }
       try {
         fs.appendFileSync(logFile, `${JSON.stringify({ method: req.method, url, body })}\n`, { mode: 0o600 });
       } catch (error) {
@@ -75,7 +98,16 @@ export async function startCollector(logFile: string, events: CollectorEvents): 
       }
       const route = url.split('?')[0]!;
       if (route.endsWith('/complete_batch_invocation')) completed = true;
-      if (route.endsWith('/coverage/batch_close')) closed = (body as { collectors?: CollectorStatus[] }).collectors ?? [];
+      if (route.endsWith('/coverage/batch_close')) {
+        for (const c of (body as { collectors?: CollectorStatus[] }).collectors ?? []) {
+          closed.set(`${c.componentName}\n${c.collectorType}`, c);
+        }
+      }
+      if (route.endsWith('/ingest_code_function_evidence')) {
+        for (const e of (body as { evidence?: Evidence[] }).evidence ?? []) {
+          if (e.side === 'CODE_SIDE_SERVER' && e.coveredRelLines.length) serverCodeRan.add(e.componentName);
+        }
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(upload ? '{"gcpPath":"local/dropped"}' : '{}');
     });
@@ -87,7 +119,9 @@ export async function startCollector(logFile: string, events: CollectorEvents): 
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     completed: () => completed,
-    closed: () => closed,
+    closed: () => [...closed.values()],
+    inspectors: () => inspectors,
+    serverCodeRan: () => serverCodeRan,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve());
