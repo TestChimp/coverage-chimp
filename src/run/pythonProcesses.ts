@@ -1,6 +1,6 @@
 /**
- * Which Python component a server process belongs to. Coverage of one server must never stand in for another's, so
- * anything that cannot be said with certainty counts against being measured. Bundled into the preload.
+ * What the Python processes of a run's servers vouch for. A process without our hook may have run any component's code
+ * unseen, unless it is clearly something beside the project. Bundled into the preload.
  */
 import path from 'node:path';
 
@@ -13,10 +13,22 @@ export interface PythonComponent {
 export interface PythonProcess {
   /** The `.py` file it runs, when its arguments say so for certain. */
   script?: string;
+  /** The folder it started in, when the machine tells. */
+  cwd?: string;
+}
+
+export interface HookedProcess {
+  /** How it is called in a note. */
+  name: string;
+  /** The files that name it, the clearest first: the module it serves, then its script. */
+  mains: string[];
+  cwd?: string;
+  /** The files it ran lines of. */
+  files: string[];
 }
 
 /** Python programs that serve files or start other programs, and so run none of the project's code themselves. */
-const LAUNCHERS = new Set(['poetry', 'pdm', 'hatch', 'pipenv']);
+const LAUNCHERS = new Set(['poetry', 'pdm', 'hatch', 'pipenv', 'honcho', 'invoke', 'supervisord', 'nox']);
 
 export function describePython(argv: string[]): PythonProcess | 'tool' {
   for (let i = 1; i < argv.length; i++) {
@@ -50,22 +62,29 @@ function componentOf(file: string, components: PythonComponent[]): string | unde
   return found?.name;
 }
 
-/** The components a process without our hook may belong to. */
-export function suspectComponents(unhooked: PythonProcess[], components: PythonComponent[]): Set<string> {
-  return new Set(
-    unhooked.flatMap(({ script }) => {
-      const own = script === undefined ? undefined : componentOf(script, components);
-      return own ? [own] : components.map((c) => c.name);
-    }),
-  );
+export interface Judgement {
+  /** A process without our hook may have run code of the components. */
+  blocked: boolean;
+  /** The scripts of processes without our hook that have nothing to do with the components. */
+  outside: string[];
+  /** The components whose code a hooked process ran. `own` when one of those processes is that component's server. */
+  ran: Map<string, { own: boolean; servers: string[] }>;
 }
 
-/** The components that some hooked process ran code of, and of no other one. `ran` has the files of each process. */
-export function provenComponents(ran: string[][], components: PythonComponent[]): Set<string> {
-  return new Set(
-    ran.flatMap((files) => {
-      const names = new Set(files.flatMap((file) => componentOf(file, components) ?? []));
-      return names.size === 1 ? [...names] : [];
-    }),
-  );
+/** All paths are absolute with links resolved, but for a script that could not be resolved. */
+export function judge(components: PythonComponent[], hooked: HookedProcess[], unhooked: PythonProcess[]): Judgement {
+  const of = (file: string | undefined) => (file === undefined ? undefined : componentOf(file, components));
+  const blocked = unhooked.some(({ script, cwd }) => !script || !path.isAbsolute(script) || of(script) || of(cwd));
+  const ran: Judgement['ran'] = new Map();
+  for (const { name, mains, cwd, files } of hooked) {
+    const run = new Set(files.flatMap((file) => of(file) ?? []));
+    const home = mains.map(of).find(Boolean) ?? of(cwd) ?? (run.size === 1 ? [...run][0] : undefined);
+    for (const component of run) {
+      const found = ran.get(component) ?? { own: false, servers: [] };
+      ran.set(component, found);
+      found.own ||= home === component;
+      if (!found.servers.includes(name)) found.servers.push(name);
+    }
+  }
+  return { blocked, outside: blocked ? [] : unhooked.map((p) => p.script!), ran };
 }

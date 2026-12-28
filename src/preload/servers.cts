@@ -215,7 +215,7 @@ function notePython(group: number): void {
     const about = pythonProcesses.describePython(command);
     if (about === 'tool') continue;
     const { script } = about;
-    note(`python ${JSON.stringify({ pid, script: script && (cwd ? path.resolve(cwd, script) : script) })}`);
+    note(`python ${JSON.stringify({ pid, cwd, script: script && (cwd ? path.resolve(cwd, script) : script) })}`);
   }
 }
 

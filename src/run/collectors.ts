@@ -16,6 +16,8 @@ export interface CollectorResult {
   type: string;
   status: 'measured' | 'not_measured' | 'not_supported';
   reason?: string;
+  /** What a measured result does not include, or rests on. */
+  note?: string;
 }
 
 export interface Evidence {
@@ -40,10 +42,11 @@ export interface Evidence {
   pythonCutShort?: 'killed' | 'running' | 'unsaved';
   /** Our hook noted at least one Python process, so there is something to vouch for the data. */
   pythonHooked?: boolean;
-  /** Components that a Python process without our hook may have served. */
-  pythonUnhooked?: Set<string>;
-  /** Components that no hooked Python process can be tied to, when there is more than one. */
-  pythonUntied?: Set<string>;
+  /**
+   * From the Python processes: whether one without our hook may have run the components' code, which components a
+   * hooked one ran, and what to say beside a component that is measured.
+   */
+  python?: { blocked: boolean; ran: Set<string>; notes: Map<string, string> };
   /** What `coverage collect` said, by component. */
   problems: Map<string, string>;
   jacocoRefused: boolean;
@@ -62,12 +65,11 @@ const NO_HOOK =
   'coverage.py 7.13 or newer, and a command that does not use python -I, -E or -S or replace PYTHONPATH in a script.';
 
 const UNHOOKED_SERVER =
-  'A Python process of a webServer ran without our hook, for example with python -I, -E or -S, and it may be the server ' +
+  'A Python process of a webServer ran without our hook, for example with python -I, -E or -S, and it may have run code ' +
   'of this component. The data cannot be shown to be complete.';
 
-const UNTIED =
-  'It cannot be shown that the server of this component loaded our hook: no Python process with the hook ran code of ' +
-  'this component and of no other.';
+const NONE_RAN =
+  'The server ran none of the code under its sourceRoots. Check that it runs from this repo.';
 
 const LOOPBACK: Record<string, string[]> = {
   '127.0.0.1': ['127.0.0.1'],
@@ -97,7 +99,9 @@ export function collectorResults(project: Project | undefined, evidence: Evidenc
         return { ...base, status: 'not_supported' as const, reason: `Coverage Chimp cannot measure ${what} yet.` };
       }
       const reason = whyNot(component.name, collector, evidence, project!);
-      return reason ? { ...base, status: 'not_measured' as const, reason } : { ...base, status: 'measured' as const };
+      if (reason) return { ...base, status: 'not_measured' as const, reason };
+      const note = isPython(collector) ? evidence.python?.notes.get(component.name) : undefined;
+      return { ...base, status: 'measured' as const, ...(note && { note }) };
     });
     // With one collector missing, what only it would have seen looks uncovered.
     const missing = results.find((r) => r.status !== 'measured');
@@ -124,11 +128,8 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
       if (collector.type === 'node-inspector') return whyNotOurs(collector.endpoints, evidence);
       if (!python) return undefined;
       if (!evidence.pythonHooked) return NO_HOOK;
-      if (evidence.pythonUnhooked?.has(component)) return UNHOOKED_SERVER;
-      if (evidence.pythonUntied?.has(component)) return UNTIED;
-      return evidence.serverCodeRan.has(component)
-        ? undefined
-        : 'The server ran none of the code under its sourceRoots. Check that it runs from this repo.';
+      if (evidence.python?.blocked) return UNHOOKED_SERVER;
+      return evidence.serverCodeRan.has(component) && evidence.python?.ran.has(component) !== false ? undefined : NONE_RAN;
     case 'CODE_COLLECTOR_DIRTY':
       return 'There are uncommitted changes under its sourceRoots. Commit them and run again.';
     case 'CODE_COLLECTOR_UNRESOLVED':

@@ -1,7 +1,7 @@
 /** Which component a Python process belongs to, where that can be said with certainty. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describePython, provenComponents, suspectComponents } from '../src/run/pythonProcesses.ts';
+import { describePython, judge } from '../src/run/pythonProcesses.ts';
 
 const components = [
   { name: 'api', roots: ['/repo/api'] },
@@ -20,18 +20,27 @@ test('the script a Python process runs is read from its arguments only when that
   assert.equal(script('-c', 'import server', 'api/main.py'), undefined);
   assert.equal(script('/venv/bin/gunicorn', '-c', 'conf.py'), undefined);
   assert.equal(script('-m', 'http.server', '8000'), 'tool');
-  assert.equal(script('/usr/bin/poetry', 'run', 'x'), 'tool');
+  for (const launcher of ['poetry', 'honcho', 'invoke', 'supervisord', 'nox']) assert.equal(script(`/usr/bin/${launcher}`, 'x'), 'tool');
 });
 
-test('a process without the hook casts doubt on one component only when its script is in it', () => {
-  assert.deepEqual(names(suspectComponents([{ script: '/repo/worker/main.py' }], components)), ['worker']);
-  assert.deepEqual(names(suspectComponents([{ script: '/repo/manage.py' }], components)), ['api', 'worker']);
-  assert.deepEqual(names(suspectComponents([{}], components)), ['api', 'worker']);
-  assert.deepEqual(names(suspectComponents([], components)), []);
+test('a process without the hook blocks unless its script and folder are known to be outside every source root', () => {
+  const blocked = (script?: string, cwd?: string) => judge(components, [], [{ script, cwd }]).blocked;
+  assert.equal(blocked('/repo/worker/main.py', '/repo'), true);
+  assert.equal(blocked(undefined, '/repo'), true);
+  // Where it started is not known, so a relative script cannot be placed.
+  assert.equal(blocked('stubs/stub.py'), true);
+  assert.equal(blocked('/elsewhere/stub.py', '/repo/api'), true);
+  assert.equal(blocked('/repo/stubs/stub.py', '/repo'), false);
+  assert.deepEqual(judge(components, [], [{ script: '/repo/stubs/stub.py', cwd: '/repo' }]).outside, ['/repo/stubs/stub.py']);
 });
 
-test('with several components, only a process that ran code of one alone proves it', () => {
-  assert.deepEqual(names(provenComponents([['/repo/api/a.py'], ['/repo/worker/w.py']], components)), ['api', 'worker']);
-  assert.deepEqual(names(provenComponents([['/repo/api/a.py', '/repo/worker/w.py']], components)), []);
-  assert.deepEqual(names(provenComponents([['/repo/api/a.py', '/elsewhere/x.py']], components)), ['api']);
+test('a component is run by the servers that ran its code, and has its own when one belongs to it', () => {
+  const server = { name: 'api/main.py', mains: ['/repo/api/main.py'], files: ['/repo/api/a.py', '/repo/worker/w.py'] };
+  const { ran } = judge(components, [server], []);
+  assert.deepEqual(ran.get('api'), { own: true, servers: ['api/main.py'] });
+  assert.deepEqual(ran.get('worker'), { own: false, servers: ['api/main.py'] });
+  // With nothing to say where it belongs, a process that ran one component's code alone is that component's.
+  assert.equal(judge(components, [{ name: 'x', mains: [], files: ['/repo/api/a.py'] }], []).ran.get('api')!.own, true);
+  assert.equal(judge(components, [{ name: 'x', mains: [], cwd: '/repo/worker', files: server.files }], []).ran.get('worker')!.own, true);
+  assert.equal(judge(components, [server], []).ran.has('other'), false);
 });

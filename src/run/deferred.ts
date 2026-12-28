@@ -8,10 +8,11 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import type { CodeCoverageConfig } from '@testchimp/code-coverage';
+import { redact } from '../check/redact.js';
 import { isPython } from './collectors.js';
 import { childEnv, offlineEnv, type ChildRun } from './env.js';
 import { kill } from './processes.js';
-import { provenComponents, suspectComponents, type PythonProcess } from './pythonProcesses.js';
+import { judge, type PythonProcess } from './pythonProcesses.js';
 
 export interface Project {
   /** The repo's root. */
@@ -60,9 +61,12 @@ export const isPlainPath = (file: string) => /^[A-Za-z0-9_./@%+,=-]+$/.test(file
  * A coverage.py plugin, loaded in every process that measures. It notes `start.<pid>` then, and `done.<pid>` only once
  * the data was written as the process ended: by the normal exit, by SIGTERM, or by `os._exit`. A forked child starts
  * again. A start with no end means data is missing, whatever the process is called. `files.<pid>` lists the files it ran
- * lines of, which tells one server's component from another's.
+ * lines of, and `main.<pid>` says what the process is: its script, and the module a server was told to serve.
  */
-const HOOK_SOURCE = `import os
+const HOOK_SOURCE = `import json
+import os
+import re
+import sys
 
 import coverage
 
@@ -71,6 +75,10 @@ def coverage_init(reg, options):
     folder = options["folder"]
     saved = [False]
     ran = set()
+    try:
+        started_in = os.getcwd()
+    except OSError:
+        started_in = ""
 
     def mark(kind):
         # Never in the way of the process: it may outlive the run and its folder. A missing note means not measured.
@@ -90,6 +98,26 @@ def coverage_init(reg, options):
             # A missing note means not measured.
             pass
 
+    def note_main():
+        try:
+            argv = [str(arg) for arg in getattr(sys, "argv", [])]
+            about = {"cwd": started_in}
+            if argv and argv[0].endswith(".py"):
+                about["script"] = os.path.join(started_in, argv[0])
+            for arg in argv[1:]:
+                # \`package.module:app\`, as uvicorn and gunicorn take it. Only one that was really loaded.
+                found = re.match(r"^([A-Za-z_][\\w.]*):([A-Za-z_]\\w*)(\\(\\))?$", arg)
+                module = found and sys.modules.get(found.group(1))
+                if module is not None and hasattr(module, found.group(2)) and getattr(module, "__file__", None):
+                    about["target"] = arg
+                    about["module"] = os.path.join(started_in, module.__file__)
+                    break
+            with open(os.path.join(folder, "main.%d" % os.getpid()), "w", encoding="utf-8") as file:
+                json.dump(about, file)
+        except Exception:
+            # The note then names the process less well.
+            pass
+
     save = coverage.Coverage.save
     finish = coverage.Coverage._atexit
     leave = os._exit
@@ -98,6 +126,7 @@ def coverage_init(reg, options):
         result = save(self, *args, **kwargs)
         saved[0] = True
         note_files(self)
+        note_main()
         return result
 
     def finishing(self, *args, **kwargs):
@@ -176,31 +205,45 @@ export function writePythonSettings(runDir: string, project: Project, asked?: st
   };
 }
 
-/**
- * What our hook noted: the processes it loaded in, whether one of them did not write its data, and the files each ran.
- */
-export function pythonNotes({ markDir }: PythonSettings): { hooked: Set<number>; unsaved: boolean; ran: string[][] } {
+interface Noted {
+  pid: number;
+  files: string[];
+  main: { cwd?: string; script?: string; target?: string; module?: string };
+}
+
+/** What our hook noted: whether a process it loaded in did not write its data, and what each of them ran. */
+export function pythonNotes({ markDir }: PythonSettings): { unsaved: boolean; processes: Noted[] } {
   const marks = new Set(fs.readdirSync(markDir));
   const starts = [...marks].filter((mark) => mark.startsWith('start.')).map((mark) => mark.slice('start.'.length));
+  const read = (name: string) => (marks.has(name) ? fs.readFileSync(path.join(markDir, name), 'utf8') : '');
+  const parse = (text: string) => {
+    try {
+      return JSON.parse(text) as Noted['main'];
+    } catch {
+      return {}; // None, or cut off by the process's end.
+    }
+  };
   return {
-    hooked: new Set(starts.map(Number)),
     unsaved: starts.some((pid) => !marks.has(`done.${pid}`)),
-    ran: starts
-      .filter((pid) => marks.has(`files.${pid}`))
-      .map((pid) => fs.readFileSync(path.join(markDir, `files.${pid}`), 'utf8').split('\n').filter(Boolean)),
+    processes: starts.map((pid) => ({
+      pid: Number(pid),
+      files: read(`files.${pid}`).split('\n').filter(Boolean),
+      main: parse(read(`main.${pid}`)),
+    })),
   };
 }
 
 /**
- * The components that our hook does not vouch for. `seen` are the Python processes of the `webServer` groups. One with
- * no start note ran without the hook. With several components, a hooked process must also tell which one it serves.
+ * What the hooked processes vouch for. `seen` are the Python processes of the `webServer` groups. One with no start
+ * note ran without the hook. `complete` is false when the processes could not be listed, so such a one may be missed.
  */
-export function pythonDoubts(
+export function judgePython(
   project: Project,
   settings: PythonSettings,
   seen: (PythonProcess & { pid: number })[],
-): { unhooked: Set<string>; untied: Set<string> } {
-  const { hooked, ran } = pythonNotes(settings);
+  complete: boolean,
+): { blocked: boolean; ran: Set<string>; notes: Map<string, string> } {
+  const { processes } = pythonNotes(settings);
   const real = (file: string) => {
     try {
       return fs.realpathSync(file);
@@ -208,16 +251,39 @@ export function pythonDoubts(
       return file;
     }
   };
+  const root = real(project.root);
+  const shown = (file: string) => {
+    const relative = path.relative(root, file);
+    return redact(relative.startsWith('..') ? path.basename(file) : relative);
+  };
   const components = pythonComponents(project).map(({ name, sourceRoots }) => ({
     name,
-    roots: sourceRoots.map((root) => real(path.resolve(project.root, root))),
+    roots: sourceRoots.map((source) => real(path.resolve(project.root, source))),
   }));
+  const hooked = processes.map(({ files, main }) => {
+    const mains = [main.module, main.script].flatMap((file) => (file ? [real(file)] : []));
+    const script = main.script && shown(real(main.script));
+    const name = main.target ? redact(main.target) : (script ?? 'a Python process');
+    return { name, mains, cwd: main.cwd ? real(main.cwd) : undefined, files: files.map(real) };
+  });
+  const pids = new Set(processes.map((p) => p.pid));
   const unhooked = seen
-    .filter(({ pid }) => !hooked.has(pid))
-    .map(({ script }) => ({ script: script === undefined ? undefined : real(script) }));
-  const proven = provenComponents(ran.map((files) => files.map(real)), components);
-  const untied = components.length > 1 ? components.filter((c) => !proven.has(c.name)).map((c) => c.name) : [];
-  return { unhooked: suspectComponents(unhooked, components), untied: new Set(untied) };
+    .filter(({ pid }) => !pids.has(pid))
+    .map(({ script, cwd }) => ({ script: script === undefined ? undefined : real(script), cwd: cwd && real(cwd) }));
+  const { blocked, outside, ran } = judge(components, hooked, unhooked);
+
+  const aside = outside.length
+    ? `A Python process of a webServer ran without our hook and was not measured: ${[...new Set(outside.map(shown))].join(', ')}.`
+    : undefined;
+  const notes = new Map<string, string>();
+  for (const [component, { own, servers }] of ran) {
+    const imported = own
+      ? undefined
+      : `No Python server of its own was seen. What is counted is what ran inside ${servers.slice(0, 3).join(', ')}.`;
+    const note = [imported, aside].filter(Boolean).join(' ');
+    if (note) notes.set(component, note);
+  }
+  return { blocked: blocked || !complete, ran: new Set(ran.keys()), notes };
 }
 
 /** coverage.py's version, and the concurrency the project's own settings ask of it, if it is one we must pass on. */

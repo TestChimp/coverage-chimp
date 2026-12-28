@@ -142,8 +142,9 @@ async function main(argv: string[]): Promise<number> {
       // The log is gone by now unless it was asked for.
       ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });
-    for (const { component, type, reason } of result.collectors) {
+    for (const { component, type, reason, note } of result.collectors) {
       if (reason) process.stderr.write(`\n${component} (${type}) was not measured. ${reason}\n`);
+      if (note) process.stderr.write(`\nNote on ${component} (${type}): ${note}\n`);
     }
     process.stderr.write(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
     if (result.interrupted) return 130;

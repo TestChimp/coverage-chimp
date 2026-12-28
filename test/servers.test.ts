@@ -172,7 +172,7 @@ function startRun(toy: Toy, extra: string[] = []) {
 async function run(toy: Toy, extra: string[] = []) {
   const result = await startRun(toy, extra).done;
   const json = JSON.parse(result.stdout);
-  const collectors: Record<string, { status: string; reason?: string }> = Object.fromEntries(
+  const collectors: Record<string, { status: string; reason?: string; note?: string }> = Object.fromEntries(
     (json.collectors ?? []).map((c: any) => [`${c.component}/${c.type}`, c]),
   );
   return { ...result, json, collectors };
@@ -833,15 +833,107 @@ test('two Python servers with our hook are both measured, each as its own compon
   assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py', 'second/coverage-py');
 });
 
-// `coverage run` still writes data under -I, so only the hook tells that this server is not vouched for.
-test('a Python server without our hook is not measured on the proof of another one', async () => {
+// Both servers' scripts are under a source root, so which components the unvouched one reaches cannot be told.
+test('a Python server without our hook inside a source root blocks every Python component', async () => {
   const toy = await makeToy('toy-webserver');
   await addPython(toy);
   addSecondComponent(toy);
   await addSecondPython(toy, 'py2/server.py', '-I -m coverage run');
   const result = await run(toy, inspect(toy));
+  assertNotMeasured(result, 'py/coverage-py', /without our hook/);
+  assertNotMeasured(result, 'second/coverage-py', /without our hook/);
+});
+
+// The review's case: what the server of `second` ran of `py` would be missing from a result marked as measured.
+test("a server without our hook that imports another component's code leaves that one not measured", async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  addSecondComponent(toy);
+  // -B: -I ignores the variable that stops it writing __pycache__ into the source root.
+  await addSecondPython(toy, 'py2/server.py', '-I -B');
+  fs.writeFileSync(path.join(toy.dir, 'py', 'lib.py'), 'def for_second():\n    return 1\n');
+  const second = path.join(toy.dir, 'py2', 'server.py');
+  edit(second, 'def used_second():', 'import sys\nsys.path.insert(0, "py")\nimport lib\n\ndef used_second():\n    lib.for_second()');
+  commit(toy);
+  assertNotMeasured(await run(toy, inspect(toy)), 'py/coverage-py', /without our hook/);
+});
+
+test('a Python process without our hook outside every source root is noted and blocks nothing', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  await addSecondPython(toy, 'stubs/stub.py', '-I');
+  toy.env.PYTHONDONTWRITEBYTECODE = '1';
+  const result = await run(toy, inspect(toy));
   assertMeasured(result, 'py/coverage-py');
-  assertNotMeasured(result, 'second/coverage-py', /hook/);
+  assert.match(result.collectors['py/coverage-py']!.note ?? '', /without our hook.*not measured.*stubs\/stub\.py/);
+  assert.match(result.stderr, /stubs\/stub\.py/);
+});
+
+/** A component that is only a library: `shared/util.py`, which `file` is made to import. */
+function addSharedLibrary(toy: Toy, file: string): void {
+  fs.mkdirSync(path.join(toy.dir, 'shared'));
+  fs.writeFileSync(path.join(toy.dir, 'shared', 'util.py'), 'def shared_value():\n    return 1\n');
+  const server = path.join(toy.dir, file);
+  edit(server, 'class Handler', 'import sys\nsys.path.insert(0, "shared")\nimport util\nutil.shared_value()\n\nclass Handler');
+  toy.env.PYTHONDONTWRITEBYTECODE = '1';
+  addComponent(toy, {
+    name: 'shared',
+    language: 'python',
+    sourceRoots: ['shared'],
+    collectors: [{ type: 'coverage-py', dataDir: '.testchimp/coverage-py', buildSha: { from: 'head' } }],
+  });
+  commit(toy);
+}
+
+test('an app and the library it imports are both measured, the library with the server that used it', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  addSharedLibrary(toy, 'py/server.py');
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'py/coverage-py', 'shared/coverage-py');
+  assert.equal(result.collectors['py/coverage-py']!.note, undefined);
+  assert.match(result.collectors['shared/coverage-py']!.note ?? '', /no Python server of its own.*py\/server\.py/i);
+  assert.match(result.stderr, /shared \(coverage-py\).*py\/server\.py/);
+});
+
+test('a server that imports the library of another hooked server is measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  addSecondComponent(toy);
+  await addSecondPython(toy, 'py2/server.py');
+  fs.writeFileSync(path.join(toy.dir, 'py2', 'shared.py'), 'VALUE = 1\n');
+  toy.env.PYTHONDONTWRITEBYTECODE = '1';
+  edit(path.join(toy.dir, 'py', 'server.py'), 'def used():', 'import sys\nsys.path.insert(0, "py2")\nimport shared\n\ndef used():');
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'py/coverage-py', 'second/coverage-py');
+  assert.equal(result.collectors['second/coverage-py']!.note, undefined);
+});
+
+test('a Python component whose code no server ran is not measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  fs.mkdirSync(path.join(toy.dir, 'py2'));
+  fs.writeFileSync(path.join(toy.dir, 'py2', 'idle.py'), 'VALUE = 1\n');
+  addSecondComponent(toy);
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'py/coverage-py');
+  assertNotMeasured(result, 'second/coverage-py', /ran none of the code/);
+});
+
+// As `uvicorn package.module:app` does: the program is outside the project and names the server's module.
+test('a server started through a module that names it belongs to the component of that name', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy, { command: '"$TOY_PYTHON" -m tools.launch py.server:Handler' });
+  fs.mkdirSync(path.join(toy.dir, 'tools'));
+  fs.writeFileSync(path.join(toy.dir, 'tools', 'launch.py'), 'import importlib, sys\nimportlib.import_module(sys.argv[1].split(":")[0])\n');
+  toy.env.PYTHONDONTWRITEBYTECODE = '1';
+  addSharedLibrary(toy, 'py/server.py');
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'py/coverage-py', 'shared/coverage-py');
+  assert.equal(result.collectors['py/coverage-py']!.note, undefined);
+  assert.match(result.collectors['shared/coverage-py']!.note ?? '', /py\.server:Handler/);
 });
 
 test('a component with two Python servers is not measured when one of them has no hook', async () => {
