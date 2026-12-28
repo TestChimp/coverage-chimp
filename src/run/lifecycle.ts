@@ -75,12 +75,15 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
   };
   // Synchronous, because it also runs when the process is going down with an error.
   const abandon = () => {
+    const steps: (() => void)[] = [];
     if (child && !clean) {
       clean = true;
-      stopPlaywright(child.pid!);
-      for (const [pid, started] of servers) stopServer(pid, started);
+      const group = child.pid!;
+      steps.push(() => stopPlaywright(group));
+      for (const [pid, started] of servers) steps.push(() => stopServer(pid, started));
     }
-    if (!keepRaw) removeRawData(runDir);
+    if (!keepRaw) steps.push(() => removeRawData(runDir));
+    everyStep(steps);
   };
   let fail!: (error: Error) => void;
   const failure = new Promise<never>((_, reject) => (fail = reject));
@@ -128,10 +131,25 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     await options.consume?.(result);
     return result;
   } finally {
-    abandon();
-    await collector?.close();
-    process.off('exit', abandon);
-    for (const signal of SIGNALS) process.off(signal, stop);
+    try {
+      abandon();
+    } finally {
+      // An open collector would keep the CLI alive for ever.
+      await collector?.close();
+      process.off('exit', abandon);
+      for (const signal of SIGNALS) process.off(signal, stop);
+    }
+  }
+}
+
+/** Cleaning up goes on when one step of it fails. */
+function everyStep(steps: (() => void)[]): void {
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error) {
+      process.stderr.write(`Could not clean up: ${(error as Error).message}\n`);
+    }
   }
 }
 

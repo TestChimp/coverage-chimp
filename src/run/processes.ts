@@ -7,35 +7,68 @@ import fs from 'node:fs';
 
 const PLAYWRIGHT = /[\\/]node_modules[\\/](@playwright[\\/]test|playwright)[\\/]/;
 
-interface Member {
+export interface Member {
   pid: number;
-  command: string;
+  /** The program and its arguments. Arguments can hold secrets, so only the program's name is ever printed. */
+  command: string[];
 }
 
-/** Tells one process from a later one with the same pid. Undefined if there is no such process. */
+/** The fields of `/proc/<pid>/stat` after the program name, which may itself hold spaces: state, parent, group... */
+function procStat(pid: number | string): string[] {
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+}
+
+/** Tells one process from a later one with the same pid. Undefined if there is no such process, or no way to know. */
 export function startTime(pid: number): string | undefined {
   try {
-    if (process.platform === 'linux') {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      // The fields after the program name, which may itself hold spaces. The start time is the 22nd field of all.
-      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-    }
+    if (process.platform === 'linux') return procStat(pid)[19];
     return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() || undefined;
   } catch {
     return undefined;
   }
 }
 
-/** The running processes of a process group. */
-function members(group: number): Member[] {
-  const rows = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,stat=,command='], { encoding: 'utf8' }).split('\n');
-  return rows.flatMap((row) => {
-    const [, pid, pgid, state, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row) ?? [];
-    return Number(pgid) === group && !state!.startsWith('Z') ? [{ pid: Number(pid), command: command! }] : [];
+/** The running processes of a process group, or undefined when this machine cannot list them. */
+export function members(group: number): Member[] | undefined {
+  // Slim container images have no `ps`.
+  return process.platform === 'linux' ? procMembers(group) : psMembers(group);
+}
+
+function procMembers(group: number): Member[] | undefined {
+  let pids: string[];
+  try {
+    pids = fs.readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+  } catch {
+    return undefined;
+  }
+  return pids.flatMap((pid) => {
+    try {
+      const [state, , pgrp] = procStat(pid);
+      if (Number(pgrp) !== group || state === 'Z') return [];
+      return [{ pid: Number(pid), command: fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0') }];
+    } catch {
+      return []; // Ended while we were looking.
+    }
   });
 }
 
-function kill(pid: number): void {
+function psMembers(group: number): Member[] | undefined {
+  let rows: string[];
+  try {
+    const options = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 } as const;
+    rows = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,stat=,command='], options).split('\n');
+  } catch {
+    return undefined;
+  }
+  return rows.flatMap((row) => {
+    const [, pid, pgid, state, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row) ?? [];
+    return Number(pgid) === group && !state!.startsWith('Z') ? [{ pid: Number(pid), command: command!.split(' ') }] : [];
+  });
+}
+
+/** Kills a process, or with a negative number a process group. */
+export function kill(pid: number): void {
   try {
     process.kill(pid, 'SIGKILL');
   } catch {
@@ -43,9 +76,8 @@ function kill(pid: number): void {
   }
 }
 
-/** Only the program's name: arguments can hold secrets. */
 function leftRunning({ pid, command }: Member): void {
-  const program = command.split(' ')[0]!.split('/').pop();
+  const program = command[0]!.split('/').pop();
   process.stderr.write(`Left running: process ${pid} (${program}). Stop it yourself if it is not wanted.\n`);
 }
 
@@ -54,14 +86,22 @@ function leftRunning({ pid, command }: Member): void {
  * by the project.
  */
 export function stopPlaywright(group: number): void {
-  for (const member of members(group)) {
-    if (member.pid === group || PLAYWRIGHT.test(member.command)) kill(member.pid);
+  const found = members(group);
+  if (!found) {
+    kill(group);
+    process.stderr.write('Could not list processes, so Playwright workers may still be running.\n');
+    return;
+  }
+  for (const member of found) {
+    if (member.pid === group || PLAYWRIGHT.test(member.command.join(' '))) kill(member.pid);
     else leftRunning(member);
   }
 }
 
 /** Kills the process group of a `webServer`, if its leader is still the process Playwright started. */
 export function stopServer(pid: number, started: string | undefined): void {
-  if (started !== undefined && startTime(pid) === started) kill(-pid);
-  else members(pid).forEach(leftRunning);
+  if (started !== undefined && startTime(pid) === started) return kill(-pid);
+  const found = members(pid);
+  if (found) found.forEach(leftRunning);
+  else process.stderr.write(`Could not check process ${pid}, a web server. Stop it yourself if it is still running.\n`);
 }
