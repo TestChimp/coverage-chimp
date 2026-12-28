@@ -2,6 +2,15 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// Lets a test see what reached this process.
+if (process.env.TOY_OUT) {
+  const settings = Object.entries(process.env).filter(([name]) => /^(TESTCHIMP_|EXPLORECHIMP_)/.test(name));
+  fs.writeFileSync(
+    path.join(process.env.TOY_OUT, 'server.json'),
+    JSON.stringify({ pid: process.pid, settings: Object.fromEntries(settings) }),
+  );
+}
+
 function hello() {
   return { hello: 'world' };
 }

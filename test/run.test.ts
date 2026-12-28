@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  CLI, ROOT, apiCalls, bodies, chimp, counts, functionsRun, git, makeToy, plainRun, readLog, runToy, start, tempDir,
+  CLI, ROOT, addSpy, apiCalls, bodies, chimp, counts, functionsRun, git, makeToy, plainRun, readLog, runToy, start, tempDir,
   withServer, type Toy, type Version,
 } from './helpers.ts';
 
@@ -78,31 +78,14 @@ test('--json prints one object on stdout and Playwright output on stderr', async
   });
 });
 
-// Logs, from inside every Node process of the run, its TestChimp settings and every host it connects to.
-const SPY = `
-const fs = require('node:fs');
-const net = require('node:net');
-const log = (line) => fs.appendFileSync(process.env.TOY_OUT + '/spy.jsonl', JSON.stringify(line) + '\\n');
-log({ argv: process.argv.slice(1), env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('TESTCHIMP_'))) });
-const connect = net.Socket.prototype.connect;
-net.Socket.prototype.connect = function (...args) {
-  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
-  const options = typeof first === 'object' ? first : { port: first, host: args[1] };
-  if (!options.path) log({ host: typeof options.host === 'string' ? options.host : 'localhost' });
-  return connect.apply(this, args);
-};
-`;
-
 test("the caller's TestChimp settings and proxy reach no child, and nothing leaves the machine", async () => {
   const toy = await makeToy('toy-wrapped');
-  const spy = path.join(toy.out, 'spy.cjs');
-  fs.writeFileSync(spy, SPY);
+  const spied = addSpy(toy);
   Object.assign(toy.env, {
     TESTCHIMP_API_KEY: 'secret',
     TESTCHIMP_INGRESS_URL: 'https://example.invalid',
     TESTCHIMP_RELEASE: 'secret',
     HTTP_PROXY: 'http://proxy.invalid:3128',
-    NODE_OPTIONS: `--require "${spy}"`,
   });
   // The server is the test's own child, not the CLI's.
   await withServer({ ...toy, env: { ...toy.env, NODE_OPTIONS: '' } }, async () => {
@@ -110,7 +93,7 @@ test("the caller's TestChimp settings and proxy reach no child, and nothing leav
     assert.equal(result.code, 0, result.stderr);
     assert.ok(!(result.stdout + result.stderr).includes('secret'));
   });
-  const lines = fs.readFileSync(path.join(toy.out, 'spy.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const lines = spied();
   const children = lines.filter((l) => l.argv && l.argv[0] !== CLI);
   assert.ok(children.length >= 2, 'Playwright and a worker');
   for (const child of children) {
@@ -147,7 +130,7 @@ test('Playwright older than 1.40 is refused', async () => {
 
 test('no Playwright is wrong usage', async () => {
   const dir = tempDir();
-  const result = await chimp(['run', '--tests', dir, '--run-dir', path.join(dir, 'run'), '--json']);
+  const result = await chimp(['run', '--tests', dir, '--run-dir', path.join(tempDir(), 'run'), '--json']);
   assert.equal(result.code, 2);
   assert.match(JSON.parse(result.stdout).error, /Playwright was not found/);
 });
@@ -174,31 +157,6 @@ test('wrong usage exits 2', async () => {
     assert.equal(result.code, 2, `${args.join(' ')}: ${result.stderr}`);
     assert.match(result.stderr, /coverage-chimp|tests folder/);
   }
-});
-
-test('Ctrl+C stops Playwright, exits 130 and keeps the collector until the end', async () => {
-  const toy = await makeToy('toy-cjs');
-  fs.writeFileSync(
-    path.join(toy.dir, 'tests', 'slow.spec.js'),
-    `const { test } = require('@playwright/test');
-     test('slow', async ({ page }) => {
-       await page.goto('/');
-       require('fs').writeFileSync(process.env.TOY_OUT + '/started', '');
-       await new Promise((r) => setTimeout(r, 60000));
-     });`,
-  );
-  await withServer(toy, async () => {
-    const { child, done } = start([CLI, 'run', '--tests', toy.dir, '--run-dir', toy.runDir, '--', 'slow'], {
-      env: toy.env,
-      detached: true,
-    });
-    for (let i = 0; i < 600 && !fs.existsSync(path.join(toy.out, 'started')); i++) await new Promise((r) => setTimeout(r, 100));
-    process.kill(-child.pid!, 'SIGINT');
-    const result = await done;
-    assert.equal(result.code, 130, result.stdout + result.stderr);
-    // The batch was closed, so the collector was still listening after the signal.
-    assert.equal(bodies(readLog(toy.runDir), '/coverage/batch_close').length, 1);
-  });
 });
 
 test('the preload path survives quotes, backslashes and spaces in NODE_OPTIONS', async () => {

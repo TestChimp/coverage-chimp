@@ -63,6 +63,8 @@ export async function makeToy(name: string, version: Version = 'latest'): Promis
     INSPECTOR_PORT: String(inspectorPort),
     TOY_CHROMIUM: CHROMIUM,
     TOY_OUT: out,
+    // Most tests read the raw log after the run. Without this it is deleted.
+    COVERAGE_CHIMP_KEEP_RAW: '1',
     HTTP_PROXY: '',
     HTTPS_PROXY: '',
     http_proxy: '',
@@ -193,4 +195,76 @@ export async function functionsRun(toy: Toy, posts: Post[]): Promise<{ run: Set<
     for (const e of body.evidence) if (e.coveredRelLines.length) run.add(names.get(e.functionId) ?? e.functionId);
   }
   return { run, all: new Set(names.values()) };
+}
+
+/** Logs, from inside every Node process of the run, its TestChimp settings and every host it connects to. */
+const SPY = `
+const fs = require('node:fs');
+const net = require('node:net');
+const log = (line) => fs.appendFileSync(process.env.TOY_OUT + '/spy.jsonl', JSON.stringify(line) + '\\n');
+log({ argv: process.argv.slice(1), env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('TESTCHIMP_'))) });
+const connect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (...args) {
+  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+  const options = typeof first === 'object' ? first : { port: first, host: args[1] };
+  if (!options.path) log({ host: typeof options.host === 'string' ? options.host : 'localhost' });
+  return connect.apply(this, args);
+};
+`;
+
+export function addSpy(toy: Toy): () => any[] {
+  const spy = path.join(toy.out, 'spy.cjs');
+  fs.writeFileSync(spy, SPY);
+  toy.env.NODE_OPTIONS = `--require "${spy}"`;
+  return () => fs.readFileSync(path.join(toy.out, 'spy.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+}
+
+/** A test that writes the pids of its worker and runner, runs `body`, then hangs. */
+export function addSlowSpec(toy: Toy, body = ''): void {
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'slow.spec.js'),
+    `const { test } = require('@playwright/test');
+     const fs = require('fs');
+     test('slow', async ({ page }) => {
+       await page.goto('/');
+       ${body}
+       fs.writeFileSync(process.env.TOY_OUT + '/started.tmp', JSON.stringify({ worker: process.pid, runner: process.ppid }));
+       fs.renameSync(process.env.TOY_OUT + '/started.tmp', process.env.TOY_OUT + '/started');
+       await new Promise((r) => setTimeout(r, 60000));
+     });`,
+  );
+}
+
+export async function until(what: string, check: () => boolean, seconds = 30): Promise<void> {
+  for (let i = 0; i < seconds * 10; i++) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+export function readOut(toy: Toy, file: string): any {
+  return JSON.parse(fs.readFileSync(path.join(toy.out, file), 'utf8'));
+}
+
+/** Running, and not merely waiting to be reaped. */
+export function alive(pid: number): boolean {
+  try {
+    return !/^Z/.test(execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim());
+  } catch {
+    return false;
+  }
+}
+
+export function descendants(root: number): number[] {
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' })
+    .trim()
+    .split('\n')
+    .map((row) => row.trim().split(/\s+/).map(Number) as [number, number]);
+  const found: number[] = [];
+  for (let next = [root]; next.length; ) {
+    next = rows.filter(([, parent]) => next.includes(parent)).map(([pid]) => pid);
+    found.push(...next);
+  }
+  return found;
 }

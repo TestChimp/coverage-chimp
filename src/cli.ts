@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
+import { defaultRunsDir } from './run/runDir.js';
 
 const USAGE = `Usage: coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]`;
 
@@ -41,16 +40,20 @@ function parse(argv: string[]): Command {
 
 function defaultRunDir(): string {
   const time = new Date().toISOString().replace(/[:.]/g, '-');
-  return path.join(os.homedir(), '.coverage-chimp', 'runs', `${time}-${randomBytes(3).toString('hex')}`);
+  return path.join(defaultRunsDir(), `${time}-${randomBytes(3).toString('hex')}`);
 }
 
-/** Why a finished run has nothing to report, if so. */
-function nothingMeasured(result: RunResult): string | undefined {
+/** Why a run has nothing to report, if so. */
+function failure(result: RunResult): string | undefined {
+  if (result.interrupted) return 'The run was interrupted.';
+  if (result.killedBy) {
+    return `Playwright was killed by ${result.killedBy} before it finished. The machine may have run out of memory.`;
+  }
   if (!result.wrapped) {
     return 'Nothing was measured: our hooks did not load into any test. Check the Playwright output above.';
   }
-  if (fs.statSync(result.collectorLog).size === 0) {
-    return 'Nothing was measured: the tests ran but sent us no results. Check the Playwright output above.';
+  if (!result.completed) {
+    return 'Playwright stopped before it finished its run, so there is no report. Check the Playwright output above.';
   }
   return undefined;
 }
@@ -69,7 +72,7 @@ async function main(argv: string[]): Promise<number> {
     if (process.platform === 'win32') throw new CliError('Windows is not supported yet.', 1);
     const command = parse(argv);
     const result = await runSuite({ ...command, inspect: [], outputToStderr: command.json });
-    const error = result.interrupted ? 'The run was interrupted.' : nothingMeasured(result);
+    const error = failure(result);
     report({
       ok: !error,
       ...(error && { error }),
@@ -78,8 +81,13 @@ async function main(argv: string[]): Promise<number> {
       playwrightExitCode: result.exitCode,
       interrupted: result.interrupted,
       wrapped: result.wrapped,
-      collectorLog: result.collectorLog,
+      notMeasured: result.notMeasured,
+      // The log is gone by now unless it was asked for.
+      ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });
+    for (const { component, reason } of result.notMeasured) {
+      process.stderr.write(`\n${component} was not measured. ${reason}\n`);
+    }
     process.stderr.write(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
     if (result.interrupted) return 130;
     return error ? 1 : 0;

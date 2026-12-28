@@ -1,18 +1,25 @@
-/** The one place that decides what environment a child process gets. */
+/**
+ * The one place that decides what environment a child process gets. The preload uses the same rules inside the run,
+ * where the project's config, `.env` files and `webServer.env` can all try to change the settings.
+ */
 
-/** Settings the preload keeps fixed, so the project's own `.env` files cannot send the run elsewhere. */
-export const PINNED_SETTINGS = [
-  'TESTCHIMP_API_KEY',
-  'TESTCHIMP_PROJECT_ID',
-  'TESTCHIMP_BACKEND_URL',
-  'TESTCHIMP_INGRESS_URL',
-  'TESTCHIMP_PLATFORM_BACKEND_URL',
-  'TESTCHIMP_ENABLE_CODE_COVERAGE',
-  'TESTCHIMP_ENABLE_API_CAPTURE',
-  'TESTCHIMP_COVERAGE_DIR',
-  'TESTCHIMP_BATCH_ID_FILE',
-  'TESTCHIMP_BATCH_INVOCATION_ID',
-] as const;
+/** Our TestChimp settings, for the preload to put back wherever the project replaced them. */
+export const SETTINGS_VARIABLE = 'COVERAGE_CHIMP_SETTINGS';
+
+/** The only setting of TestChimp's that its reporter has to write itself during a run. */
+const REPORTER_WRITES = ['TESTCHIMP_CODE_COVERAGE_ACTIVE'];
+
+/** A setting that nobody but us may set. */
+export function isGuarded(name: string): boolean {
+  if (REPORTER_WRITES.includes(name)) return false;
+  return name.startsWith('TESTCHIMP_') || name === 'EXPLORECHIMP_ENABLED';
+}
+
+/** Removes every TestChimp setting from `env` and puts ours in. */
+export function applySettings(env: NodeJS.ProcessEnv, settings: Record<string, string>): void {
+  for (const name of Object.keys(env)) if (isGuarded(name)) delete env[name];
+  Object.assign(env, settings);
+}
 
 export interface ChildRun {
   runDir: string;
@@ -30,12 +37,7 @@ export function requireOption(file: string): string {
 }
 
 export function childEnv(run: ChildRun, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(inherited)) {
-    if (!name.startsWith('TESTCHIMP_') && name !== 'EXPLORECHIMP_ENABLED') env[name] = value;
-  }
-
-  const ours: Record<(typeof PINNED_SETTINGS)[number], string> = {
+  const settings = {
     TESTCHIMP_API_KEY: 'local',
     TESTCHIMP_PROJECT_ID: 'local',
     TESTCHIMP_BACKEND_URL: run.collectorUrl,
@@ -43,11 +45,18 @@ export function childEnv(run: ChildRun, inherited: NodeJS.ProcessEnv = process.e
     TESTCHIMP_PLATFORM_BACKEND_URL: run.collectorUrl,
     TESTCHIMP_ENABLE_CODE_COVERAGE: '1',
     TESTCHIMP_ENABLE_API_CAPTURE: '1',
-    TESTCHIMP_COVERAGE_DIR: `${run.runDir}/coverage`,
     TESTCHIMP_BATCH_ID_FILE: `${run.runDir}/batch-id`,
     TESTCHIMP_BATCH_INVOCATION_ID: run.batchId,
+    // Without these the TestChimp packages write under ~/.testchimp.
+    TESTCHIMP_COVERAGE_DIR: `${run.runDir}/coverage`,
+    TESTCHIMP_CODE_COVERAGE_CACHE: `${run.runDir}/cache`,
+    TESTCHIMP_TOOLS_DIR: `${run.runDir}/tools`,
+    TESTCHIMP_HOME: `${run.runDir}/home`,
   };
-  Object.assign(env, ours);
+  const env: NodeJS.ProcessEnv = { ...inherited };
+  delete env.TESTCHIMP_CODE_COVERAGE_ACTIVE;
+  applySettings(env, settings);
+  env[SETTINGS_VARIABLE] = JSON.stringify(settings);
 
   // The collector is local. A proxy set in the caller's shell must not be asked to reach it.
   const direct = [env.NO_PROXY ?? env.no_proxy, '127.0.0.1', 'localhost'].filter(Boolean).join(',');

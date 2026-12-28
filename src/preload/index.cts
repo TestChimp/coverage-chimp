@@ -12,6 +12,10 @@ import env = require('../run/env.js');
 import hooks = require('./rewrite.cjs');
 
 const runDir = process.env.COVERAGE_CHIMP_RUN_DIR;
+const settings: Record<string, string> = JSON.parse(process.env[env.SETTINGS_VARIABLE] ?? '{}');
+
+/** Where `@testchimp/code-coverage` fetches the JaCoCo tool from when it is not on the machine. */
+const JACOCO_DOWNLOADS = 'https://repo1.maven.org/maven2/org/jacoco/';
 
 const PLAYWRIGHT_TEST = /[\\/]node_modules[\\/]playwright[\\/]test\.js$/;
 const TESTCHIMP_RUNTIME = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]runtime\.js$/;
@@ -22,24 +26,42 @@ if (runDir) {
   hookEsm();
   if (workerThreads.isMainThread) {
     pinSettings();
+    refuseDownloads();
     hookLoad();
     keepPreloadInWorkers();
+    guardServers();
   }
 }
 
-/** A config or `.env` file that overrides our settings would send the run to another server. */
+/**
+ * Playwright starts a `webServer` with the project's own `env` on top of ours, and configs and `.env` files write to
+ * `process.env`. Put our settings back, then ignore every later write to a TestChimp setting.
+ */
 function pinSettings(): void {
-  const pinned = new Set<string | symbol>(env.PINNED_SETTINGS.filter((name) => process.env[name] !== undefined));
+  env.applySettings(process.env, settings);
   process.env = new Proxy(process.env, {
     set: (target, name, value) => {
-      if (!pinned.has(name)) target[name as string] = value;
+      if (typeof name !== 'string' || !env.isGuarded(name)) target[name as string] = value;
       return true;
     },
+    defineProperty: (target, name, descriptor) =>
+      (typeof name === 'string' && env.isGuarded(name)) || Reflect.defineProperty(target, name, descriptor),
     deleteProperty: (target, name) => {
-      if (!pinned.has(name)) delete target[name as string];
+      if (typeof name !== 'string' || !env.isGuarded(name)) delete target[name as string];
       return true;
     },
   });
+}
+
+function refuseDownloads(): void {
+  const fetch = globalThis.fetch;
+  if (!fetch) return;
+  globalThis.fetch = (input, init) => {
+    const target = String((input as Request).url ?? input);
+    if (!target.startsWith(JACOCO_DOWNLOADS)) return fetch(input, init);
+    note(`refused download ${target}`);
+    return Promise.reject(new Error('Coverage Chimp does not download anything'));
+  };
 }
 
 function hookEsm(): void {
@@ -110,6 +132,33 @@ function keepPreloadInWorkers(): void {
     }
     return fork.apply(this, args as Parameters<typeof fork>);
   } as typeof fork;
+}
+
+/**
+ * Cleans the environment of every process started with its own `env`, which covers servers that are not Node, and
+ * notes the process groups of servers so they can be stopped if Playwright dies.
+ */
+function guardServers(): void {
+  const spawn = childProcess.spawn;
+  const own = env.requireOption(__filename);
+  childProcess.spawn = function (this: unknown, ...args: any[]) {
+    const at = Array.isArray(args[1]) ? 2 : 1;
+    const options = args[at];
+    if (options?.env) {
+      const childEnv = { ...options.env };
+      env.applySettings(childEnv, settings);
+      if (!childEnv.NODE_OPTIONS?.includes(own)) {
+        childEnv.NODE_OPTIONS = [childEnv.NODE_OPTIONS, own].filter(Boolean).join(' ');
+      }
+      args[at] = { ...options, env: childEnv };
+    }
+    const child = spawn.apply(this, args as Parameters<typeof spawn>);
+    // How Playwright starts a webServer: through a shell, in a process group of its own.
+    if (options?.shell && options.detached && process.env.TEST_WORKER_INDEX === undefined && child.pid) {
+      note(`server ${child.pid}`);
+    }
+    return child;
+  } as typeof spawn;
 }
 
 function note(line: string): void {

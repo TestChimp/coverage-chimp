@@ -1,13 +1,14 @@
-/** One measured run: collector up, Playwright to the end, collector down. */
+/** One measured run: collector up, Playwright to the end, collector down, raw data deleted. */
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
-import { startCollector } from './collector.js';
+import { startCollector, type Collector } from './collector.js';
 import { childEnv } from './env.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
+import { copyCachedTools, prepareRunDir, removeRawData } from './runDir.js';
 
 export interface RunOptions {
   testsDir: string;
@@ -17,19 +18,34 @@ export interface RunOptions {
   inspect: { appPort: number; inspectorPort: number }[];
   /** Keep stdout free for the caller. */
   outputToStderr?: boolean;
+  /**
+   * Reads the raw data of the run. This is the only chance: `collectorLog` and the rest of the raw data are deleted
+   * when `runSuite` returns, unless COVERAGE_CHIMP_KEEP_RAW=1.
+   */
+  consume?: (result: RunResult) => Promise<void>;
 }
 
 export interface RunResult {
   /** Playwright's exit code. Failing tests make it non-zero and are not an error of ours. */
   exitCode: number;
+  /** The signal that ended Playwright, if one did. */
+  killedBy: NodeJS.Signals | null;
   interrupted: boolean;
   batchId: string;
   /** Whether our fixtures were put into the tests. False means nothing was measured. */
   wrapped: boolean;
+  /** Whether Playwright got to the end of its run. */
+  completed: boolean;
+  /** Components that could not be measured, for reasons we know. */
+  notMeasured: { component: string; reason: string }[];
   collectorLog: string;
 }
 
-const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const;
+
+const NO_JACOCO =
+  'The JaCoCo tool is not on this machine and Coverage Chimp does not download anything. ' +
+  'Put jacococli in ~/.testchimp/tools to measure Java.';
 
 export async function runSuite(options: RunOptions): Promise<RunResult> {
   const testsDir = path.resolve(options.testsDir);
@@ -37,17 +53,39 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     throw new CliError(`The tests folder does not exist: ${testsDir}`, 2);
   }
   const playwright = findPlaywright(testsDir);
-
-  const runDir = path.resolve(options.runDir);
-  fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(runDir, 0o700);
+  const runDir = prepareRunDir(options.runDir, testsDir);
+  const keepRaw = process.env.COVERAGE_CHIMP_KEEP_RAW === '1';
   const preloadLog = path.join(runDir, 'preload.log');
   fs.rmSync(preloadLog, { force: true });
   const collectorLog = path.join(runDir, 'collector.jsonl');
   const batchId = randomUUID();
 
-  const collector = await startCollector(collectorLog);
+  let child: ChildProcess | undefined;
+  let running = false;
+  /** Whether Playwright finished by itself and so stopped its own servers. */
+  let clean = false;
+  let interrupted = false;
+  const stop = () => {
+    interrupted = true;
+    // As Ctrl+C, so Playwright can finish its reports.
+    if (running) signalGroup(child!.pid!, 'SIGINT');
+  };
+  // Synchronous, because it also runs when the process is going down with an error.
+  const abandon = () => {
+    // Workers outlive a runner that dies, and servers have process groups of their own.
+    if (child && !clean) for (const pid of [child.pid!, ...serverPids(preloadLog)]) signalGroup(pid, 'SIGKILL');
+    if (!keepRaw) removeRawData(runDir);
+  };
+  let fail!: (error: Error) => void;
+  const failure = new Promise<never>((_, reject) => (fail = reject));
+  failure.catch(() => {});
+
+  for (const signal of SIGNALS) process.on(signal, stop);
+  process.on('exit', abandon);
+  let collector: Collector | undefined;
   try {
+    collector = await startCollector(collectorLog, fail);
+    copyCachedTools(runDir);
     const env = childEnv({
       runDir,
       batchId,
@@ -57,11 +95,34 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
     });
     // Playwright empties its output folder when it starts, so give it one outside the repo.
     const args = [`--output=${path.join(runDir, 'test-results')}`, ...options.playwrightArgs];
-    const child = startPlaywright(playwright, { testsDir, args, env, outputToStderr: !!options.outputToStderr });
-    const { exitCode, interrupted } = await finish(child);
-    return { exitCode, interrupted, batchId, wrapped: wasWrapped(preloadLog), collectorLog };
+    if (interrupted) throw new CliError('The run was interrupted before it started.', 130);
+    child = startPlaywright(playwright, { testsDir, args, env, outputToStderr: !!options.outputToStderr });
+    running = true;
+    const end = await Promise.race([ended(child), failure]);
+    running = false;
+    const completed = collector.completed();
+    clean = completed && !end.killedBy && !interrupted;
+    const result: RunResult = {
+      ...end,
+      interrupted,
+      batchId,
+      wrapped: logged(preloadLog, /^\d+ wrapped in worker /m),
+      completed,
+      notMeasured: logged(preloadLog, /^\d+ refused download /m)
+        ? collector
+            .closed()
+            .filter((c) => c.collectorType === 'jacoco-tcp' && c.status !== 'CODE_COLLECTOR_OK')
+            .map((c) => ({ component: c.componentName, reason: NO_JACOCO }))
+        : [],
+      collectorLog,
+    };
+    await options.consume?.(result);
+    return result;
   } finally {
-    await collector.close();
+    abandon();
+    await collector?.close();
+    process.off('exit', abandon);
+    for (const signal of SIGNALS) process.off(signal, stop);
   }
 }
 
@@ -70,30 +131,28 @@ function beside(file: string): string {
   return fileURLToPath(new URL(file, import.meta.url));
 }
 
-/** Waits for Playwright, passing our stop signals on to it as Ctrl+C so it can finish its reports. */
-async function finish(child: ChildProcess): Promise<{ exitCode: number; interrupted: boolean }> {
-  let interrupted = false;
-  const stop = () => {
-    interrupted = true;
-    try {
-      process.kill(-child.pid!, 'SIGINT');
-    } catch {
-      // Already gone.
-    }
-  };
-  for (const signal of SIGNALS) process.on(signal, stop);
+function ended(child: ChildProcess): Promise<{ exitCode: number; killedBy: NodeJS.Signals | null }> {
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, killedBy) => resolve({ exitCode: code ?? 1, killedBy }));
+  });
+}
+
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
   try {
-    const exitCode = await new Promise<number>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('exit', (code) => resolve(code ?? 1));
-    });
-    return { exitCode, interrupted };
-  } finally {
-    for (const signal of SIGNALS) process.off(signal, stop);
+    process.kill(-pid, signal);
+  } catch {
+    // Already gone.
   }
 }
 
-/** A worker is where tests run, so only a wrap there counts. */
-function wasWrapped(preloadLog: string): boolean {
-  return fs.existsSync(preloadLog) && /^\d+ wrapped in worker /m.test(fs.readFileSync(preloadLog, 'utf8'));
+/** What the preload noted during the run. Only a wrap in a worker counts, because that is where tests run. */
+function logged(preloadLog: string, line: RegExp): boolean {
+  return fs.existsSync(preloadLog) && line.test(fs.readFileSync(preloadLog, 'utf8'));
+}
+
+/** The process groups of the servers Playwright started. */
+function serverPids(preloadLog: string): number[] {
+  if (!fs.existsSync(preloadLog)) return [];
+  return [...fs.readFileSync(preloadLog, 'utf8').matchAll(/^\d+ server (\d+)$/gm)].map((match) => Number(match[1]));
 }
