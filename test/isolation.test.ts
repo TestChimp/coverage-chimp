@@ -8,7 +8,7 @@ import {
   tempDir, until, withServer, type Toy,
 } from './helpers.ts';
 
-const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id'];
+const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results'];
 
 function assertNoRawData(toy: Toy): void {
   for (const name of RAW) assert.ok(!fs.existsSync(path.join(toy.runDir, name)), `${name} is left behind`);

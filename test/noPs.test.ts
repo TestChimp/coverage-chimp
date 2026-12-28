@@ -35,7 +35,7 @@ test('a killed Playwright is cleaned up without ps, and the CLI ends', { timeout
     assert.equal(result.code, 1, `did not end by itself: ${result.stderr}`);
     assert.match(JSON.parse(result.stdout).error, /SIGKILL/);
     await until('server and worker to end', () => !alive(server) && !alive(worker), 10);
-    for (const name of ['collector.jsonl', 'coverage']) {
+    for (const name of ['collector.jsonl', 'coverage', 'test-results']) {
       assert.ok(!fs.existsSync(path.join(toy.runDir, name)), `${name} is left behind`);
     }
   } finally {
