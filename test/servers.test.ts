@@ -13,7 +13,7 @@ import {
 const PYTHON_ENV = path.join(ROOT, 'test', 'python', '.venv');
 
 const PYTHON_SERVER = `
-import json, os, signal
+import json, multiprocessing, os, signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def used():
@@ -22,8 +22,19 @@ def used():
 def unused():
     return "unused"
 
+def in_fork():
+    return "forked"
+
+def killed_worker():
+    os.kill(os.getpid(), signal.SIGKILL)
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        worker = {"/api/fork": in_fork, "/api/killed": killed_worker}.get(self.path)
+        if worker:
+            process = multiprocessing.get_context("fork").Process(target=worker)
+            process.start()
+            process.join()
         body = json.dumps(used() if self.path == "/api/used" else {}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -35,6 +46,13 @@ class Handler(BaseHTTPRequestHandler):
 
 if os.environ.get("PY_IGNORES_SIGTERM"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.environ.get("PY_RENAMES"):
+    # What setproctitle does, and so gunicorn, celery and uWSGI: the command line no longer says "python".
+    import ctypes
+    with open("/proc/self/stat") as stat:
+        fields = stat.read().rsplit(")", 1)[1].split()
+    start, end = int(fields[45]), int(fields[46])
+    ctypes.memmove(start, b"worker".ljust(end - start, b"\\0"), end - start)
 with open(os.environ["TOY_OUT"] + "/py.pid", "w") as file:
     file.write(str(os.getpid()))
 ThreadingHTTPServer(("127.0.0.1", int(os.environ["PY_PORT"])), Handler).serve_forever()
@@ -79,7 +97,10 @@ function commit(toy: Toy): void {
 }
 
 /** A Python server started by `webServer`, with coverage settings of the project's own that must not matter. */
-async function addPython(toy: Toy, options: { start?: boolean; flags?: string } = {}): Promise<void> {
+async function addPython(
+  toy: Toy,
+  options: { start?: boolean; flags?: string; prefix?: string; paths?: string[] } = {},
+): Promise<void> {
   const port = await freePort();
   toy.env.PY_PORT = String(port);
   toy.env.TOY_PYTHON = path.join(PYTHON_ENV, 'bin', 'python');
@@ -91,7 +112,9 @@ async function addPython(toy: Toy, options: { start?: boolean; flags?: string } 
     path.join(toy.dir, 'tests', 'py.spec.js'),
     `const { test, expect } = require('@playwright/test');
      test('python', async ({ request }) => {
-       expect((await request.get('http://127.0.0.1:${port}/api/used')).status()).toBe(200);
+       for (const path of ${JSON.stringify(['/api/used', ...(options.paths ?? [])])}) {
+         expect((await request.get('http://127.0.0.1:${port}' + path)).status()).toBe(200);
+       }
      });`,
   );
   addComponent(toy, {
@@ -103,7 +126,7 @@ async function addPython(toy: Toy, options: { start?: boolean; flags?: string } 
   if (options.start !== false) {
     addWebServer(
       toy,
-      `{ command: '"$TOY_PYTHON" ${options.flags ?? ''} py/server.py', url: 'http://127.0.0.1:${port}', reuseExistingServer: false }`,
+      `{ command: '${options.prefix ?? ''}"$TOY_PYTHON" ${options.flags ?? ''} py/server.py', url: 'http://127.0.0.1:${port}', reuseExistingServer: false }`,
     );
   }
   commit(toy);
@@ -422,19 +445,6 @@ test("the user's server keeps its own fetch and module loading", async () => {
   assert.equal(probe.rewritten, false, 'our module hook is in their server');
 });
 
-test('a short gracefulShutdown timeout does not cut off the reading of live coverage', async () => {
-  const toy = await makeToy('toy-webserver');
-  edit(
-    path.join(toy.dir, 'playwright.config.js'),
-    'reuseExistingServer: false,',
-    "reuseExistingServer: false,\n    gracefulShutdown: { signal: 'SIGTERM', timeout: 1 },",
-  );
-  commit(toy);
-  const result = await run(toy, inspect(toy));
-  assertMeasured(result, 'server/node-inspector');
-  await assertSameFunctions(toy, ['hello'], ['never']);
-});
-
 test('an inspector port that another process holds is named as the reason', async () => {
   const toy = await makeToy('toy-webserver');
   const holder = net.createServer().listen(Number(toy.env.INSPECTOR_PORT), '127.0.0.1');
@@ -445,4 +455,279 @@ test('an inspector port that another process holds is named as the reason', asyn
   } finally {
     holder.close();
   }
+});
+
+/** Another copy of the toy's app, on a port of its own, with its inspector on the toy's inspector port. */
+async function holdInspector(toy: Toy): Promise<() => void> {
+  const port = await freePort();
+  const holder = spawn(process.execPath, [`--inspect=127.0.0.1:${toy.env.INSPECTOR_PORT}`, 'server/index.cjs'], {
+    cwd: toy.dir,
+    env: { ...toy.env, APP_PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  await new Promise((resolve) => holder.stdout.once('data', resolve));
+  // It does things of its own during the run, which must not end up in the result.
+  const busy = setInterval(() => void fetch(`http://127.0.0.1:${port}/api/never`).catch(() => {}), 100);
+  return () => {
+    clearInterval(busy);
+    holder.kill('SIGKILL');
+  };
+}
+
+/** The toy's server, started by the test as a user would, before the run. */
+async function userServer(toy: Toy, flags: string[]): Promise<() => void> {
+  edit(path.join(toy.dir, 'playwright.config.js'), 'reuseExistingServer: false', 'reuseExistingServer: true');
+  commit(toy);
+  const server = spawn(process.execPath, [...flags, 'server/index.cjs'], {
+    cwd: toy.dir,
+    env: toy.env,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  await new Promise((resolve) => server.stdout.once('data', resolve));
+  return () => void server.kill('SIGKILL');
+}
+
+function editCollectors(toy: Toy, change: (collectors: any[]) => void): void {
+  const file = path.join(toy.dir, '.testchimp', 'coverage.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  change(config.components.find((c: any) => c.name === 'server').collectors);
+  fs.writeFileSync(file, JSON.stringify(config));
+  commit(toy);
+}
+
+const command = (toy: Toy, from: string, to: string) => edit(path.join(toy.dir, 'playwright.config.js'), from, to);
+
+test('another app holding the inspector port is not taken for the one under test', async () => {
+  const toy = await makeToy('toy-webserver');
+  const stop = await holdInspector(toy);
+  try {
+    const result = await run(toy, inspect(toy));
+    assert.equal(result.code, 0, result.stderr);
+    assertNotMeasured(result, 'server/node-inspector', /could not be opened/);
+  } finally {
+    stop();
+  }
+});
+
+test('a cluster with two workers on one port is not measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  fs.writeFileSync(
+    path.join(toy.dir, 'server', 'cluster.cjs'),
+    `const cluster = require('node:cluster');
+     if (cluster.isPrimary) { cluster.fork(); cluster.fork(); } else require('./index.cjs');`,
+  );
+  command(toy, 'exec node server/index.cjs', 'exec node server/cluster.cjs');
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assert.equal(result.code, 0, result.stderr);
+  assertNotMeasured(result, 'server/node-inspector', /more than one|could not be opened/i);
+});
+
+test('a second endpoint that nothing answers on means not measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  const [port, dead] = [await freePort(), await freePort()];
+  editCollectors(toy, (collectors) => collectors[0].endpoints.push(`127.0.0.1:${dead}`));
+  const result = await run(toy, [...inspect(toy), '--inspect', `${port}:${dead}`]);
+  assert.equal(result.code, 0, result.stderr);
+  assertNotMeasured(result, 'server/node-inspector', new RegExp(String(port)));
+});
+
+test('one dead node collector of two means the whole component is not measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  const dead = await freePort();
+  editCollectors(toy, (collectors) => collectors.unshift({ ...collectors[0], endpoints: [`127.0.0.1:${dead}`] }));
+  const result = await run(toy, inspect(toy));
+  assert.equal(result.code, 0, result.stderr);
+  const server = result.json.collectors.filter((c: any) => c.component === 'server');
+  assert.deepEqual(server.map((c: any) => c.status), ['not_measured', 'not_measured'], JSON.stringify(server));
+});
+
+test('a server the user started is measured when --inspect names it and it holds the inspector itself', async () => {
+  const toy = await makeToy('toy-webserver');
+  const stop = await userServer(toy, [`--inspect=127.0.0.1:${toy.env.INSPECTOR_PORT}`]);
+  try {
+    assertMeasured(await run(toy, inspect(toy)), 'server/node-inspector');
+  } finally {
+    stop();
+  }
+});
+
+test("a server the user started is not measured when another process has the inspector port", async () => {
+  const toy = await makeToy('toy-webserver');
+  const stop = await userServer(toy, []);
+  const release = await holdInspector(toy);
+  try {
+    const result = await run(toy, inspect(toy));
+    assert.equal(result.code, 0, result.stderr);
+    assertNotMeasured(result, 'server/node-inspector', /another process|already listening/);
+  } finally {
+    release();
+    stop();
+  }
+});
+
+/** The toy's server exits by itself when asked to. */
+function addExit(toy: Toy): void {
+  edit(
+    path.join(toy.dir, 'server', 'index.cjs'),
+    "if (req.url === '/api/never')",
+    "if (req.url === '/api/exit') return res.end('bye', () => process.exit(0));\n  if (req.url === '/api/never')",
+  );
+}
+
+test('a server that exits by itself exits as it would without us, and a restarted one is not measured', { timeout: 120_000 }, async () => {
+  const toy = await makeToy('toy-webserver');
+  addExit(toy);
+  command(toy, 'exec node server/index.cjs', 'while true; do node server/index.cjs; done');
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'exit.spec.js'),
+    `const { test, expect } = require('@playwright/test');
+     test('restart', async ({ request }) => {
+       await request.get('/api/hello');
+       await request.get('/api/exit');
+       const up = () => request.get('/api/hello', { timeout: 1000 }).then((r) => r.status(), () => 0);
+       await new Promise((r) => setTimeout(r, 500));
+       await expect.poll(up, { timeout: 15000 }).toBe(200);
+     });`,
+  );
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assert.match(result.stderr, /3 passed/, result.stderr);
+  assert.doesNotMatch(result.stderr, /Waiting for the debugger to disconnect/);
+  assertNotMeasured(result, 'server/node-inspector', /restarted|exited by itself/);
+});
+
+test('a server that exits by itself for good is not measured', { timeout: 120_000 }, async () => {
+  const toy = await makeToy('toy-webserver');
+  addExit(toy);
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'zz-exit.spec.js'),
+    `const { test } = require('@playwright/test');
+     test('exit', async ({ request }) => {
+       await request.get('/api/exit');
+       await new Promise((r) => setTimeout(r, 2000));
+     });`,
+  );
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assert.doesNotMatch(result.stderr, /Waiting for the debugger to disconnect/);
+  assertNotMeasured(result, 'server/node-inspector', /exited by itself/);
+});
+
+/** A server with enough code that reading its coverage takes seconds, and a SIGTERM handler with work to do. */
+function addCleanup(toy: Toy, gracefulTimeout: number): void {
+  const many = path.join(toy.dir, 'server', 'many');
+  fs.mkdirSync(many);
+  const functions = Array.from({ length: 100 }, (_, i) => `function f${i}(a) { return a > ${i} ? a : ${i}; }\nf${i}(1);`).join('\n');
+  for (let i = 0; i < 1500; i++) fs.writeFileSync(path.join(many, `m${i}.cjs`), `${functions}\n`);
+  fs.writeFileSync(
+    path.join(toy.dir, 'server', 'cleans.cjs'),
+    `for (let i = 0; i < 1500; i++) require('./many/m' + i + '.cjs');
+     process.on('SIGTERM', () => setTimeout(() => {
+       require('node:fs').writeFileSync(process.env.TOY_OUT + '/cleaned', 'yes');
+       process.exit(0);
+     }, 50));
+     require('./index.cjs');`,
+  );
+  command(toy, 'exec node server/index.cjs', 'exec node server/cleans.cjs');
+  command(
+    toy,
+    'reuseExistingServer: false,',
+    `reuseExistingServer: false,\n    gracefulShutdown: { signal: 'SIGTERM', timeout: ${gracefulTimeout} },`,
+  );
+  commit(toy);
+}
+
+test("a short gracefulShutdown timeout gives up coverage, never the server's own cleanup", async () => {
+  const toy = await makeToy('toy-webserver');
+  addCleanup(toy, 150);
+  const result = await run(toy, inspect(toy));
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(fs.existsSync(path.join(toy.out, 'cleaned')), `the cleanup did not run\n${result.stderr}`);
+  const server = result.collectors['server/node-inspector']!;
+  if (server.status !== 'measured') assert.match(server.reason!, /gracefulShutdown/);
+});
+
+test('with time to spare the server is measured and cleans up', async () => {
+  const toy = await makeToy('toy-webserver');
+  addCleanup(toy, 30_000);
+  assertMeasured(await run(toy, inspect(toy)), 'server/node-inspector');
+  assert.ok(fs.existsSync(path.join(toy.out, 'cleaned')));
+});
+
+test('collectors we do not support cannot touch files in their folders', async () => {
+  const toy = await makeToy('toy-webserver');
+  const planted = [
+    ['go', 'covmeta.abc'],
+    ['go', 'covcounters.abc.1.1'],
+    ['dotnet', 'coverage.cobertura.xml'],
+    ['rust', 'toy-1.profraw'],
+    ['container', '.coverage.host.1'],
+  ].map(([dir, file]) => path.join(toy.dir, '.testchimp', dir!, file!));
+  for (const file of planted) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'mine');
+  }
+  const collectors = [
+    { type: 'go-cover', mode: 'deferred', coverDir: '.testchimp/go' },
+    { type: 'dotnet-coverage', mode: 'deferred', reportPath: '.testchimp/dotnet/coverage.cobertura.xml' },
+    { type: 'rust-llvm-cov', mode: 'deferred', profileDir: '.testchimp/rust', binary: 'bin/toy' },
+    { type: 'coverage-py', dataDir: '.testchimp/container', container: 'api' },
+  ];
+  collectors.forEach((collector, i) =>
+    addComponent(toy, { name: `other${i}`, sourceRoots: ['server'], collectors: [{ ...collector, buildSha: { from: 'head' } }] }),
+  );
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'server/node-inspector', 'web/browser');
+  for (const [i, { type }] of collectors.entries()) {
+    assert.equal(result.collectors[`other${i}/${type}`]?.status, 'not_supported');
+  }
+  for (const file of planted) assert.equal(fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'mine', file);
+});
+
+test('a killed Python server is not measured, whatever its process is called', { skip: process.platform !== 'linux' }, async () => {
+  const toy = await makeToy('toy-webserver');
+  // Another Python process writes its data first, so that there is a result to be wrong about.
+  await addPython(toy, { prefix: '"$TOY_PYTHON" py/once.py && exec ' });
+  fs.writeFileSync(path.join(toy.dir, 'py', 'once.py'), 'def once():\n    return 1\n\nonce()\n');
+  commit(toy);
+  toy.env.PY_IGNORES_SIGTERM = '1';
+  toy.env.PY_RENAMES = '1';
+  const result = await run(toy, inspect(toy));
+  assert.equal(result.code, 0, result.stderr);
+  assertNotMeasured(result, 'py/coverage-py', /killed/);
+});
+
+test('what a forked Python worker ran is in the result', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy, { paths: ['/api/fork'] });
+  const result = await run(toy, inspect(toy));
+  assertMeasured(result, 'py/coverage-py');
+  await assertSameFunctions(toy, ['used', 'in_fork'], ['unused']);
+});
+
+test('a Python worker that ends without writing its data means not measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy, { paths: ['/api/killed'] });
+  const result = await run(toy, inspect(toy));
+  assert.equal(result.code, 0, result.stderr);
+  assertNotMeasured(result, 'py/coverage-py', /without writing/);
+});
+
+test('a command that sets PYTHONPATH itself is still measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy, { prefix: 'PYTHONPATH=py ' });
+  assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py');
+});
+
+test("the project's gevent concurrency is kept in the settings coverage.py gets", async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  fs.writeFileSync(path.join(toy.dir, '.coveragerc'), '[run]\nconcurrency = gevent\n');
+  commit(toy);
+  await run(toy, inspect(toy));
+  const settings = fs.readFileSync(path.join(toy.runDir, 'python', 'server.coveragerc'), 'utf8');
+  assert.match(settings, /^concurrency = gevent$/m);
+  assert.match(settings, /^patch = _exit$/m);
 });

@@ -18,6 +18,10 @@ const evidence: Evidence = {
   inspect: [],
   busyPorts: new Set(),
   inspectors: [],
+  userServers: new Map(),
+  seen: [],
+  exited: new Set(),
+  holdTimedOut: false,
   closed: [{ componentName: 'py', collectorType: 'coverage-py', status: 'CODE_COLLECTOR_OK' }],
   serverCodeRan: new Set(),
   problems: new Map(),
@@ -34,4 +38,26 @@ test('deferred collectors we cannot finish are not supported, and an empty Pytho
   assert.equal(ran[2]!.status, 'measured');
   const killed = collectorResults(project, { ...evidence, serverCodeRan: new Set(['py']), pythonCutShort: 'killed' });
   assert.match(killed[2]!.reason!, /killed/);
+});
+
+const node: any = {
+  root: '/repo',
+  config: { components: [component('server', { type: 'node-inspector', endpoints: ['127.0.0.1:9229'] })] },
+};
+const served: Evidence = {
+  ...evidence,
+  inspect: [{ appPort: 3000, inspectorPort: 9229 }],
+  inspectors: [{ appPort: 3000, inspectorPort: 9229, opened: true, id: 'ours' }],
+  closed: [{ componentName: 'server', collectorType: 'node-inspector', status: 'CODE_COLLECTOR_OK' }],
+  seen: [{ endpoint: '127.0.0.1:9229', before: ['ours'], after: ['ours'] }],
+};
+
+test('a node server is measured only when the process that was read is the one that reported', () => {
+  const only = (change: Partial<Evidence>) => collectorResults(node, { ...served, ...change })[0]!;
+  assert.equal(only({}).status, 'measured');
+  const other = [{ endpoint: '127.0.0.1:9229', before: ['ours'], after: ['theirs'] }];
+  assert.match(only({ seen: other }).reason!, /Another process answered/);
+  assert.match(only({ seen: [] }).reason!, /not read while/);
+  const twice = [...served.inspectors, { appPort: 3000, inspectorPort: 9229, opened: true, id: 'second' }];
+  assert.match(only({ inspectors: twice }).reason!, /restarted/);
 });

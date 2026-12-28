@@ -82,7 +82,8 @@ async function runWithJavaComponent(cachedJar?: string) {
   toy.env.HOME = home;
   const spied = addSpy(toy);
   return withServer({ ...toy, env: { ...toy.env, NODE_OPTIONS: '' } }, async () => {
-    const result = await runToy(toy, ['--json']);
+    const inspect = `${toy.env.APP_PORT}:${toy.env.INSPECTOR_PORT}`;
+    const result = await runToy(toy, ['--json', '--inspect', inspect]);
     assert.equal(result.code, 0, result.stderr);
     return { toy, home, tools, result, spied };
   });
