@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { parse } from 'yaml';
-import { offlineEnv } from '../run/env.ts';
+import { gitEnv } from '../run/env.ts';
 import { buildSpec, SpecLimit, type SpecDoc } from './spec.ts';
 
 export type { SpecDoc } from './spec.ts';
@@ -22,7 +22,7 @@ function git(repo: string, ...args: string[]): string {
     stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer: MAX_BYTES,
     // A partial clone would otherwise fetch what it does not have.
-    env: { ...process.env, ...offlineEnv, GIT_NO_LAZY_FETCH: '1' },
+    env: { ...process.env, ...gitEnv },
   });
 }
 

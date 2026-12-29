@@ -3,10 +3,9 @@
  * a method, a status and flags; a path, field names and enum values copied from the spec; and without a spec, only the
  * words of the path that every API is made of. No string is taken over from a call because it looks harmless.
  */
-import fs from 'node:fs';
-import { StringDecoder } from 'node:string_decoder';
 import { isLocalHost, parseAddress } from '../check/urls.ts';
 import type { ApiCapture } from '../run/apiCapture.ts';
+import { logBodies } from '../run/log.ts';
 import { segmentsOf, templatePath } from './paths.ts';
 import { METHODS, safeName, safeValue, type Parameter, type Scalar, type Schema, type SpecDoc } from './spec.ts';
 
@@ -48,36 +47,8 @@ export interface Dropped {
 const ROUTE = '/ingest_api_operation_interactions';
 const LIMIT = 500;
 
-/** The uploads in the collector's log, one at a time: it can be larger than a string may be. */
-export function* apiUploads(logFile: string): Generator<Upload> {
-  const file = fs.openSync(logFile, 'r');
-  try {
-    const chunk = Buffer.alloc(1 << 16);
-    const decoder = new StringDecoder('utf8');
-    let line: string[] = [];
-    for (let read; (read = fs.readSync(file, chunk)) > 0; ) {
-      const [first = '', ...rest] = decoder.write(chunk.subarray(0, read)).split('\n');
-      line.push(first);
-      for (const next of rest) {
-        const upload = uploadOf(line.join(''));
-        if (upload) yield upload;
-        line = [next];
-      }
-    }
-  } finally {
-    fs.closeSync(file);
-  }
-}
-
-function uploadOf(line: string): Upload | undefined {
-  if (!line.includes(ROUTE)) return undefined;
-  try {
-    const { url, body } = JSON.parse(line);
-    return url.split('?')[0].endsWith(ROUTE) && body && typeof body === 'object' ? body : undefined;
-  } catch {
-    return undefined;
-  }
-}
+/** The uploads in the collector's log, one at a time. */
+export const apiUploads = (logFile: string): Generator<Upload> => logBodies<Upload>(logFile, ROUTE);
 
 /** The app is what Playwright starts and what the tests take as their base URL, as `check` found them. */
 export function appOrigins(checked: {

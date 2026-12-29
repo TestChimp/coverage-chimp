@@ -39,8 +39,11 @@ export interface ServerOptions {
 /** The only setting of TestChimp's that its reporter has to write itself during a run. */
 const REPORTER_WRITES = ['TESTCHIMP_CODE_COVERAGE_ACTIVE'];
 
+/** For every git command of ours: nothing is fetched, not even what a partial clone lacks, and nothing is asked. */
+export const gitEnv = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' };
+
 /** Keeps the Go tools and git from fetching anything, in processes that only read what a run left. */
-export const offlineEnv = { GOTOOLCHAIN: 'local', GOPROXY: 'off', GIT_ALLOW_PROTOCOL: 'none' };
+export const offlineEnv = { GOTOOLCHAIN: 'local', GOPROXY: 'off', ...gitEnv };
 
 /** A setting that nobody but us may set. */
 export function isGuarded(name: string): boolean {

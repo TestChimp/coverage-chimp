@@ -1,6 +1,7 @@
 /** What the repo's history says. Read only: no index refresh, no hook or monitor of the repo's, and never a fetch. */
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { gitEnv } from '../run/env.ts';
 
 export interface GitState {
   repo: boolean;
@@ -19,6 +20,7 @@ function git(dir: string, ...args: string[]): string {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer: 256 * 1024 * 1024,
+    env: { ...process.env, ...gitEnv },
   });
 }
 
