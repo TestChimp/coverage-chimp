@@ -5,6 +5,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildBundle, type Built, type RawTest } from './bundle/build.js';
 import { counts, summary } from './bundle/summary.js';
+import { lastPass, lastPassOver } from './bundle/scrub.js';
 import { serialize } from './bundle/validate.js';
 import { appOrigins } from './api/strip.js';
 import { check } from './check/index.js';
@@ -221,11 +222,17 @@ async function main(argv: string[]): Promise<number> {
         notMeasured = `Nothing was measured, so there is no report. ${reasons.join(' ')}`;
         return;
       }
-      fs.writeFileSync(bundleFile, serialize(found.bundle), { mode: 0o600 });
-      built = found;
+      const text = serialize(found.bundle);
+      fs.writeFileSync(bundleFile, text, { mode: 0o600 });
+      // The summary is of what was written. The notes are not in the file and go through the same pass.
+      built = { ...found, bundle: JSON.parse(text), notes: lastPassOver(found.notes) };
     };
     const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json, consume });
-    const error = failure(result) ?? notMeasured;
+    const found = failure(result) ?? notMeasured;
+    const error = found && lastPass(found);
+    // What a collector or the capture says can quote the project's paths and addresses.
+    const collectors = lastPassOver(result.collectors);
+    const apiCapture = lastPassOver(result.apiCapture);
     out.value({ runDir: path.resolve(command.runDir), batchId: result.batchId, collectorLog: result.collectorLog });
     report({
       ok: !error,
@@ -235,19 +242,19 @@ async function main(argv: string[]): Promise<number> {
       playwrightExitCode: result.exitCode,
       interrupted: result.interrupted,
       wrapped: result.wrapped,
-      collectors: result.collectors,
-      apiCapture: result.apiCapture,
+      collectors,
+      apiCapture,
       ...(built && !error && { bundle: bundleFile, summary: counts(built) }),
-      warnings: checked.urlWarnings,
-      inspectors,
+      warnings: lastPassOver(checked.urlWarnings),
+      inspectors: lastPassOver(inspectors),
       // The log is gone by now unless it was asked for.
       ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });
-    for (const { component, type, reason, note } of result.collectors) {
+    for (const { component, type, reason, note } of collectors) {
       if (reason) say(`\n${component} (${type}) was not measured. ${reason}\n`);
       if (note) say(`\nNote on ${component} (${type}): ${note}\n`);
     }
-    if (result.apiCapture.status !== 'measured') say(`\nAPI calls were not measured. ${result.apiCapture.reason}\n`);
+    if (apiCapture.status !== 'measured') say(`\nAPI calls were not measured. ${apiCapture.reason}\n`);
     say(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
     if (built && !error && !result.interrupted) {
       const argument = path.resolve(command.runDir);
@@ -259,8 +266,8 @@ async function main(argv: string[]): Promise<number> {
   } catch (error) {
     const known = error instanceof CliError;
     const message = known ? error.message : `Could not run: ${(error as Error).message.slice(0, 2000)}`;
-    report({ ok: false, error: message });
-    say(`${message}\n`);
+    report({ ok: false, error: lastPass(message) });
+    say(`${lastPass(message)}\n`);
     return known ? error.exitCode : 1;
   }
 }

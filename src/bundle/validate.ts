@@ -2,6 +2,7 @@
 import { gzipSync } from 'node:zlib';
 import { CliError } from '../errors.ts';
 import type { Bundle } from './build.ts';
+import { lastPassOver } from './scrub.ts';
 
 export const LIMITS = {
   gzippedBytes: 10 * 1024 * 1024,
@@ -16,8 +17,15 @@ const tooBig = (limit: string) => new CliError(`The report is over a limit, so i
 const count = (n: number) => n.toLocaleString('en-US');
 const megabytes = (bytes: number) => `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`;
 
-/** The bundle as the text that is written, after every limit. */
-export function serialize(bundle: Bundle, limits = LIMITS): string {
+/** The bundle as the text that is written: after the last pass over its strings, and every limit. */
+export function serialize(built: Bundle, limits = LIMITS): string {
+  let bundle: Bundle;
+  try {
+    bundle = lastPassOver(built);
+  } catch (error) {
+    if (error instanceof RangeError) throw tooWide();
+    throw error;
+  }
   const functions = bundle.code.functions.length;
   if (functions > limits.functions) throw tooBig(`at most ${count(limits.functions)} functions (this has ${count(functions)})`);
   const operations = new Set(bundle.api.calls.map((c) => `${c.method} ${c.path}`)).size;

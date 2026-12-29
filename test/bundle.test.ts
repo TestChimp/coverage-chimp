@@ -201,3 +201,27 @@ test('run folders older than a day are deleted, those with a delete token are ke
   removeOldRuns(runs);
   assert.deepEqual(fs.readdirSync(runs).sort(), ['new', 'not-ours', 'uploaded']);
 });
+
+test('no single source gets a home path, email or token into the file', async () => {
+  const { bundle } = await buildBundle(input());
+  const home = os.homedir();
+  const planted = `handlers.'${home}/secret-dir/keys'`;
+  const fn = { id: 'a'.repeat(32), component: 'c', path: 'p', name: planted, signature: `${planted}(x: ${EMAIL}, ${LONG})`, startLine: 1, endLine: 1, executable: 1, coveredE2e: 0, unit: null, tests: [ID] };
+  const spec = bundle.api.specs[0]!;
+  const text = serialize({
+    ...bundle,
+    components: [{ name: 'c', language: 'javascript', status: 'measured', notes: [`at ${home}/x ${EMAIL}`] }],
+    code: { functions: [fn, { ...fn, name: 'signUp(email: string, password: string)', signature: 'handleOAuth2CallbackForUser()' }] },
+    api: { ...bundle.api, specs: [{ id: spec.id, doc: { ...spec.doc, paths: { [`/x/${EMAIL}`]: {} } } }] },
+    startPoints: bundle.startPoints.map((p) => ({ ...p, label: `${home}/t`, functions: { ...p.functions, deleted: [{ path: 'p', name: planted }] } })),
+  });
+  for (const secret of [EMAIL, LONG, `${home}/`]) assert.ok(!text.includes(secret), secret);
+  const out = JSON.parse(text) as Bundle;
+  assert.equal(out.code.functions[0]!.name, "handlers.'~/secret-dir/keys'");
+  // Ids stay, and so do names that are only long.
+  assert.equal(out.code.functions[0]!.id, 'a'.repeat(32));
+  assert.deepEqual(out.code.functions[0]!.tests, [ID]);
+  assert.equal(out.code.functions[1]!.name, 'signUp(email: string, password: string)');
+  assert.equal(out.code.functions[1]!.signature, 'handleOAuth2CallbackForUser()');
+  assert.equal(out.commit.sha, bundle.commit.sha);
+});
