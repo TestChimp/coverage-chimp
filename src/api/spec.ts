@@ -52,8 +52,18 @@ export interface SpecDoc {
 export const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
 const PLACES = ['path', 'query', 'header', 'cookie', 'body', 'formData'];
 const TYPES = ['string', 'number', 'integer', 'boolean', 'array', 'object', 'null', 'file'];
-const MAX_DEPTH = 40;
 const MAX_LENGTH = 500;
+/**
+ * A few lines can stand for more than any machine can walk, with anchors that hold themselves or each other, and all
+ * of this runs without a pause. Past any of these the whole spec is not used.
+ */
+const MAX_DEPTH = 40;
+/** Schemas inside one another, those reached by `$ref` included. */
+const MAX_NESTED = 300;
+const MAX_NODES = 500_000;
+const MAX_MS = 5000;
+
+export class SpecLimit extends Error {}
 
 type Node = Record<string, any>;
 
@@ -100,6 +110,16 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   const swagger = root.openapi === undefined;
   const prefix = swagger ? '#/definitions/' : '#/components/schemas/';
 
+  let nodes = 0;
+  let nested = 0;
+  const deadline = Date.now() + MAX_MS;
+  function spend(count = 1): void {
+    const before = nodes;
+    nodes += count;
+    // The clock is only looked at now and then.
+    if (nodes > MAX_NODES || (before >> 10 !== nodes >> 10 && Date.now() > deadline)) throw new SpecLimit();
+  }
+
   /** Where a `$ref` points, or nothing when it is not inside the repo. */
   function target(ref: unknown, file: string): { file: string; pointer: string[]; node: unknown } | undefined {
     if (typeof ref !== 'string') return undefined;
@@ -129,6 +149,7 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     while (isNode(node) && '$ref' in node) {
       if (seen.has(node)) return { node: undefined, file };
       seen.add(node);
+      spend();
       const found = target(node.$ref, file);
       if (!found) return { node: undefined, file };
       ({ node, file } = found);
@@ -158,13 +179,19 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   }
 
   function schema(node: unknown, file: string, depth: number): Schema {
-    if (!isNode(node) || depth > MAX_DEPTH) return {};
+    spend();
+    if (!isNode(node)) return {};
+    if (depth > MAX_DEPTH || nested >= MAX_NESTED) throw new SpecLimit();
+    spend([node.type, node.enum, node.required, node.allOf, node.oneOf, node.anyOf].reduce((n, v) => n + list(v).length, 0));
+    nested++;
     const out: Schema = '$ref' in node ? shared(node.$ref, file) : {};
     const inner = (value: unknown) => schema(value, file, depth + 1);
     const types = list(node.type).filter((t) => TYPES.includes(t));
     if (TYPES.includes(node.type)) out.type = node.type;
     else if (types.length) out.type = types;
-    if (typeof node.format === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,30}$/.test(node.format)) out.format = node.format;
+    if (typeof node.format === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,30}$/.test(node.format) && !looksSensitive(node.format)) {
+      out.format = node.format;
+    }
     const values = (Array.isArray(node.enum) ? node.enum : 'const' in node ? [node.const] : []).filter(safeValue);
     if (values.length) out.enum = values;
     if (isNode(node.properties)) {
@@ -177,10 +204,12 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     if (typeof node.additionalProperties === 'boolean') out.additionalProperties = node.additionalProperties;
     else if (isNode(node.additionalProperties)) out.additionalProperties = inner(node.additionalProperties);
     for (const key of ['allOf', 'oneOf', 'anyOf'] as const) if (Array.isArray(node[key])) out[key] = node[key].map(inner);
+    nested--;
     return out;
   }
 
   function parameter(given: unknown, from: string): Parameter | undefined {
+    spend();
     const { node, file } = follow(given, from);
     if (!isNode(node) || !PLACES.includes(node.in) || !safeName(node.name)) return undefined;
     // Swagger 2 puts the type and enum on the parameter itself.
@@ -198,8 +227,9 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     const { node, file } = follow(given, from);
     if (!isNode(node)) return undefined;
     const content: NonNullable<Body['content']> = {};
+    spend(entries(node.content).length);
     for (const [type, media] of entries(node.content)) {
-      if (!/^[\w.+*-]{1,100}\/[\w.+*-]{1,100}$/.test(type)) continue;
+      if (!/^[\w.+*-]{1,100}\/[\w.+*-]{1,100}$/.test(type) || looksSensitive(type)) continue;
       content[type] = isNode(media) && isNode(media.schema) ? { schema: schema(media.schema, file, 0) } : {};
     }
     return {
@@ -210,6 +240,7 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   }
 
   function operation(node: Node, file: string, common: unknown[]): Operation {
+    spend(list(node.parameters).length + common.length + entries(node.responses).length);
     const parameters = new Map<string, Parameter>();
     // Those of the operation replace those of its path.
     for (const [given, from] of [...common.map((p) => [p, file]), ...list(node.parameters).map((p) => [p, file])]) {

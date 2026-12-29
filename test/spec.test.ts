@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { test } from 'node:test';
-import { loadSpecAt } from '../src/api/gitSpec.ts';
+import { loadSpecAt, readSpecAt } from '../src/api/gitSpec.ts';
 import { git, tempDir } from './helpers.ts';
 
 function repoWith(files: Record<string, string | object>): { dir: string; sha: string } {
@@ -261,4 +261,63 @@ test('of a path of the spec, a name that is no identifier becomes {param} and a 
   assert.doesNotMatch(JSON.stringify(spec), /john|10\.0/);
   // Paths that come out the same keep the operations of both.
   assert.deepEqual(Object.keys(spec.paths['/h/{id}']).sort(), ['get', 'post']);
+});
+
+const lol = (previous: string) => `[${Array(9).fill(previous).join(', ')}]`;
+const laughs = ['a0: &a0 ["lol","lol","lol","lol","lol","lol","lol","lol","lol"]']
+  .concat(Array.from({ length: 9 }, (_, i) => `a${i + 1}: &a${i + 1} ${lol(`*a${i}`)}`))
+  .join('\n');
+const merged = ['m0: &m0 {type: object}']
+  .concat(Array.from({ length: 30 }, (_, i) => `m${i + 1}: &m${i + 1} {<<: ${lol(`*m${i}`)}}`))
+  .join('\n');
+const answer = (schema: string) => `paths:\n  /a: {get: {responses: {'200': {content: {application/json: {schema: ${schema}}}}}}}\n`;
+
+const HOSTILE: [string, Record<string, string>][] = [
+  [
+    'a small recursive spec',
+    { 'openapi.yaml': `openapi: 3.0.0\nx: &a {type: object, properties: {x: *a, y: *a}}\n${answer('&b {properties: {p: *b, q: *b}}')}` },
+  ],
+  ['a billion laughs', { 'openapi.yaml': `openapi: 3.0.0\n${laughs}\n${answer('{enum: *a9}')}` }],
+  ['a billion laughs of merge keys', { 'openapi.yaml': `openapi: 3.0.0\n${merged}\n${answer('*m30')}` }],
+  ['aliases that fan out in a schema', { 'openapi.yaml': `openapi: 3.0.0\nx0: &s0 {type: string}\n${Array.from({ length: 30 }, (_, i) => `x${i + 1}: &s${i + 1} {properties: {a: *s${i}, b: *s${i}}}`).join('\n')}\n${answer('*s30')}` }],
+  ['a referenced file that is recursive', { 'openapi.yaml': `openapi: 3.0.0\n${answer('{$ref: "./s.yaml"}')}`, 's.yaml': '&a {properties: {p: *a, q: *a}}' }],
+  [
+    'a very long chain of $ref',
+    {
+      'openapi.json': JSON.stringify({
+        openapi: '3.0.0',
+        paths: { '/a': { get: { responses: { '200': { schema: { $ref: '#/x/0' } } } } } },
+        x: Array.from({ length: 20_000 }, (_, i) => ({ $ref: `#/x/${i + 1}` })),
+      }),
+    },
+  ],
+  ['a version that is no string', { 'openapi.yaml': 'openapi: {toString: 1}\npaths: {}\n' }],
+];
+
+for (const [what, files] of HOSTILE) {
+  test(`${what} is no spec, said with a reason, in under 2 seconds`, async () => {
+    const { dir, sha } = repoWith(files);
+    const file = Object.keys(files)[0]!;
+    const started = Date.now();
+    const result = await readSpecAt(dir, sha, file);
+    assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+    assert.equal(result.spec, null);
+    assert.match(result.spec === null ? result.reason : '', /too large or recursive|could not be read/);
+    assert.equal(await loadSpecAt(dir, sha, file), null);
+  });
+}
+
+test('a spec that uses anchors as usual is read, and a missing one says why', async () => {
+  const { dir, sha } = repoWith({
+    'openapi.yaml': `openapi: 3.0.0\nx: &name {type: string}\n${answer('{properties: {a: *name, b: *name}}')}`,
+  });
+  const result: any = await readSpecAt(dir, sha, 'openapi.yaml');
+  assert.deepEqual(Object.keys(result.spec.paths['/a'].get.responses['200'].content['application/json'].schema.properties), ['a', 'b']);
+  assert.deepEqual(await readSpecAt(dir, sha, 'none.yaml'), { spec: null, reason: 'The spec could not be read at this commit.' });
+});
+
+test('a format or a media type that the value filter takes is left out', async () => {
+  const content = { 'application/vnd.ghp_abc+json': {}, 'application/json': { schema: { format: 'xoxb-ab' } } };
+  const spec = await specOf({ openapi: '3.0.0', paths: { '/a': { get: { responses: { '200': { content } } } } } });
+  assert.deepEqual(spec.paths['/a'].get.responses['200'], { content: { 'application/json': { schema: {} } } });
 });
