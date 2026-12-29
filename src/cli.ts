@@ -9,10 +9,13 @@ import { lastPass, lastPassOver } from './bundle/scrub.js';
 import { serialize } from './bundle/validate.js';
 import { appOrigins } from './api/strip.js';
 import { check } from './check/index.js';
+import { listTests } from './check/list.js';
 import { describe } from './check/print.js';
 import { edge } from './check/redact.js';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
+import { findPlaywright } from './run/playwright.js';
+import { selection } from './run/selection.js';
 import { defaultRunsDir, prepareRunDir, removeOldRuns } from './run/runDir.js';
 import { deleteReport, findRun, upload } from './upload.js';
 
@@ -203,6 +206,11 @@ async function main(argv: string[]): Promise<number> {
     // A bundle of an earlier run in this folder must not be taken for this one's.
     fs.rmSync(bundleFile, { force: true });
     let notMeasured: string | undefined;
+    const { subset, configArgs } = selection(command.playwrightArgs);
+    // `check` listed what the arguments select. For a part of the suite, list the whole of it too.
+    const wholeSuite = subset
+      ? ((await listTests(checked.testsDir, findPlaywright(checked.testsDir), configArgs)).tests ?? 0)
+      : undefined;
     const consume = async (result: RunResult) => {
       if (failure(result)) return;
       const tests = JSON.parse(fs.readFileSync(path.join(path.resolve(command.runDir), 'tests.json'), 'utf8')) as RawTest[];
@@ -217,6 +225,7 @@ async function main(argv: string[]): Promise<number> {
         blindSpots: checked.blindSpots,
         cliVersion: version(),
         createdAt: new Date().toISOString(),
+        wholeSuite,
       });
       const { components, api } = found.bundle;
       if (!components.some((c) => c.status === 'measured') && !api.calls.length) {

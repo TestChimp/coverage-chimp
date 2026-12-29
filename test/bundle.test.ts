@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { buildBundle, type Bundle, type BuildInput } from '../src/bundle/build.ts';
 import { scrub } from '../src/bundle/scrub.ts';
 import { counts, summary } from '../src/bundle/summary.ts';
+import { selection } from '../src/run/selection.ts';
 import { LIMITS, schemaErrors, serialize } from '../src/bundle/validate.ts';
 import { ROOT, makeToy, runToy, tempDir, withServer } from './helpers.ts';
 
@@ -240,4 +241,26 @@ test('a count of something not measured is null, with its status and reason', as
   const text = summary({ ...built, bundle }, 'f', 'd');
   assert.match(text, /Functions: none measured/);
   assert.doesNotMatch(text, /(Functions|API operations): 0/);
+});
+
+test('which Playwright arguments select a part of the suite', () => {
+  for (const args of [
+    ['--grep', 'x'], ['--grep=x'], ['-g', 'x'], ['--grep-invert', 'x'], ['tests/a.spec.js'], ['e2e'], ['--project', 'chromium'],
+    ['--project=a'], ['--shard=1/2'], ['--last-failed'], ['--only-changed'], ['--only-changed', 'main'], ['--headed', 'a.spec.js'],
+  ]) {
+    assert.equal(selection(args).subset, true, args.join(' '));
+  }
+  for (const args of [[], ['--workers', '2'], ['-j', '1', '--retries=2', '--headed'], ['-c', 'x.config.js', '--reporter', 'list']]) {
+    assert.equal(selection(args).subset, false, args.join(' '));
+  }
+  assert.deepEqual(selection(['-c', 'x.js', '--grep', 'a']).configArgs, ['-c', 'x.js']);
+});
+
+test('a run of a part of the suite is partial, with the count of the whole suite', async () => {
+  const toy = await makeToy('toy-cjs');
+  const result = await withServer(toy, () => runToy(toy, ['--', '--grep', 'click']));
+  assert.equal(result.code, 0, result.stderr);
+  const bundle = JSON.parse(fs.readFileSync(path.join(toy.runDir, 'bundle.json'), 'utf8')) as Bundle;
+  assert.deepEqual(bundle.partial, { reason: 'Only the tests selected by the Playwright arguments ran.', testsRun: 1, testsTotal: 3 });
+  assert.match(result.stdout, /Partial run: 1 of 3 tests ran/);
 });

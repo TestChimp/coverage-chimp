@@ -74,6 +74,8 @@ export interface BuildInput {
   cliVersion: string;
   createdAt: string;
   budgetMs?: number;
+  /** Set when the Playwright arguments selected a part of the suite: how many tests the whole of it has. */
+  wholeSuite?: number;
 }
 
 export interface Built {
@@ -156,13 +158,7 @@ async function build(input: BuildInput): Promise<Built> {
     createdAt: input.createdAt,
     projectName: scrub(path.basename(repo)),
     commit: { sha, date, ...(tag && { tag }) },
-    partial: notRun
-      ? {
-          reason: 'Playwright stopped before every test had run.',
-          testsRun: input.tests.filter((t) => t.ran && t.outcome !== 'skipped').length,
-          testsTotal: input.tests.length,
-        }
-      : null,
+    partial: partialOf(input, notRun),
     tests,
     components,
     code: { functions: code.functions.map((f) => ({ ...f, path: scrub(f.path) })) },
@@ -184,6 +180,18 @@ async function build(input: BuildInput): Promise<Built> {
     defaultStartPoint: changes.defaultStartPoint,
   };
   return { bundle, notes, ...(api.status === 'measured' && { dropped: api.dropped }) };
+}
+
+function partialOf({ tests, wholeSuite }: BuildInput, notRun: number): Bundle['partial'] {
+  if (wholeSuite === undefined && !notRun) return null;
+  return {
+    reason:
+      wholeSuite === undefined
+        ? 'Playwright stopped before every test had run.'
+        : 'Only the tests selected by the Playwright arguments ran.',
+    testsRun: tests.filter((t) => t.ran && t.outcome !== 'skipped').length,
+    testsTotal: Math.max(wholeSuite ?? 0, tests.length),
+  };
 }
 
 const STATUS = { expected: 'passed', unexpected: 'failed', flaky: 'flaky', skipped: 'skipped' } as const;
