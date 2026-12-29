@@ -3,7 +3,7 @@
  * status codes and enums. Everything is copied by name into a new document, so whatever is not asked for stays behind.
  */
 import path from 'node:path';
-import { isApiSegment, looksSensitive, segmentsOf } from './paths.ts';
+import { looksSensitive, segmentsOf, templatePath } from './paths.ts';
 
 export type Scalar = string | number | boolean | null;
 
@@ -293,10 +293,8 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
         let rest = address.split(/[?#]/)[0]!.replace(/^([a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, '');
         // A host written without a scheme.
         if (rest === address.split(/[?#]/)[0]) rest = rest.replace(/^[^/]*[.:][^/]*/, '');
-        return segmentsOf(rest)
-          .filter((part) => part !== '.' && part !== '..')
-          .map((part) => `/${isApiSegment(part) && !looksSensitive(part) ? part : '{id}'}`)
-          .join('');
+        const parts = segmentsOf(rest).filter((part) => part !== '.' && part !== '..');
+        return parts.length ? templatePath(parts.join('/')) : '';
       }),
     );
     return bases.size === 1 ? [...bases][0]! : '';

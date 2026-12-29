@@ -398,3 +398,7 @@ test('a schema named by its file alone is numbered, the same way each time', asy
   assert.deepEqual(Object.values<any>(schemaOf(spec).properties).map((p) => p.$ref.split('/').pop()), ['Schema_1', 'Schema_2', 'Schema_1', 'Schema_2_2']);
   assert.deepEqual(spec.components.schemas, { Schema_1: { type: 'object' }, Schema_2: { type: 'string' }, Schema_2_2: { type: 'integer' } });
 });
+
+test('a server path is templated as a call with no spec is', async () => {
+  assert.deepEqual(await served(['https://h/orgs/support/api/price']), ['/orgs/{id}/api/{id}/hosts']);
+});

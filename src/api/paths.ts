@@ -39,21 +39,21 @@ const WORDS = new Set(
   `about accept access account action activate active activity add address admin agent aggregate alert all allow
   analytics announcement answer api app apply appointment approval approve archive article asset assign assignment
   attachment attendance attribute audit auth authenticate authentication authorize autocomplete availability available
-  avatar average backup badge balance bank banner base basket batch benefit billing binding block blog board body bookmark booking
+  avatar average backup badge balance banner base basket batch benefit billing binding block blog board body bookmark booking
   brand branch breakdown broadcast browse budget build bulk business cache calculate calendar call callback campaign
   cancel capability card cart case cash catalog category certificate change changelog channel charge chart chat check
   checkout child choice city claim class clear client clone close cloud cluster code collection color column command
   comment commit company compare complete completion component compute conference config configuration confirm connect
   connection console consent contact container content context contract control conversation convert cookie copy core
   count counter country coupon course cover create credential credit criteria cron csrf currency current custom customer
-  cycle daily dashboard data database dataset date day deactivate deal debit debug decline default define definition
+  cycle daily dashboard data database dataset date deactivate deal debit debug decline default define definition
   delete delivery demo department deploy deployment deposit description deselect design destination detail detect
   device diagnostic dialog dictionary diff digest dimension direct directory disable discount discover discussion
   dismiss dispatch display dispute distribution district dns doc document documentation domain done donation download
   draft drive driver duplicate duration echo edit edition editor education element email embed employee empty enable
   end endpoint engine enquiry enroll enrollment enter entitlement entity entry environment error estimate evaluate
   evaluation event example exchange execute execution exist exit expense experiment expire export extension external
-  facet factor failure faq favicon favorite feature fee feed feedback fetch field file filter finance find finish
+  facet factor failure faq favicon favorite feature fee feed feedback fetch file filter finance find finish
   firmware flag flight flow folder follow follower following font food forecast forgot form format forum forward frame
   friend from fulfillment full function fund gallery game gateway general generate geo get gift global goal google
   graph graphql group guest guide handle hardware hash health healthcheck healthz heartbeat hello help hide hierarchy
@@ -67,12 +67,12 @@ const WORDS = new Set(
   media meeting member membership memory menu merchant merge message metadata meter method metric metrics mfa migrate
   migration milestone mine mobile mode model module monitor month monthly more move movie multi multiple music mute my
   name namespace navigation network new news newsletter next node note notice notification number oauth object
-  observation offer office offline oidc onboarding online open openapi operation opt option order organization origin
-  otp out output outlet overview owner package page pagination panel parameter parent parse part participant partner
+  observation offer office offline oidc onboarding online open openapi operation opt option order org organization origin
+  otp out output outlet overview owner package pagination panel parameter parent parse part participant partner
   passkey password past patch path patient pause pay payment payout payroll pdf peer pending people percentage
   performance period permission person personal phase phone photo picture ping pipeline place plan platform play player
   playlist plugin point policy poll pool popular portal portfolio position post postal practice pre preference
-  premium preset preview previous price pricing primary print priority privacy private probe process product production
+  premium preset preview previous pricing primary print priority privacy private probe process product production
   profile program progress project promo promotion prompt property proposal protocol provider provision proxy public
   publish pull purchase push put quality quantity query question queue quick quiz quote rank ranking rate rating read
   reader readiness readyz ready realm reason receipt receive recent recipe recipient recommendation record recover
@@ -112,7 +112,7 @@ function isWord(word: string): boolean {
 }
 
 /** A segment of a path that names a kind of thing or an action, and no particular one. */
-export function isApiSegment(segment: string): boolean {
+function isApiSegment(segment: string): boolean {
   if (/^v\d{1,2}(\.\d)?$/i.test(segment)) return true;
   const name = DATA_FILE.exec(segment)?.[1] ?? segment;
   if (name.length > 40 || !/^[A-Za-z]+([-_][A-Za-z]+)*$/.test(name)) return false;
@@ -125,9 +125,12 @@ export function isApiSegment(segment: string): boolean {
 
 export const segmentsOf = (path: string): string[] => path.split('/').filter(Boolean);
 
+/** What follows one of these names someone, even when it reads like a word of an API. */
+const OWNERS = /^(users|orgs|accounts|customers|members|people|profiles|tenants|teams)$/i;
+
 /** A path of which there is no spec: every segment that is not plainly a word of an API becomes `{id}`. */
 export function templatePath(path: string): string {
   return `/${segmentsOf(path)
-    .map((segment) => (isApiSegment(segment) ? segment : '{id}'))
+    .map((segment, i, all) => (!OWNERS.test(all[i - 1] ?? '') && isApiSegment(segment) ? segment : '{id}'))
     .join('/')}`;
 }
