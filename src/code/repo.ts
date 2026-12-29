@@ -1,7 +1,8 @@
 /** The TestChimp library's view of a repo, with every git command of it kept offline and inside a time limit. */
 import { execFileSync } from 'node:child_process';
 import { GitRepo, MemoryInventoryCache, type Language, type RawFileInventory } from '@testchimp/code-coverage';
-import { gitEnv } from '../run/env.ts';
+import { GitFailed } from '../errors.ts';
+import { gitArgs, gitEnv } from '../run/env.ts';
 
 /** A partial clone does not have it, and it is not fetched. */
 export class MissingObject extends Error {}
@@ -18,6 +19,12 @@ export const NOT_HERE = 'Some files of the commit are not in this clone, and Cov
 
 const MAX_BYTES = 1024 * 1024 * 1024;
 
+/** Of `--format=%ct`, in milliseconds. Anything else would become an invalid date much later. */
+export function timeOf(printed: string, args: string[]): number {
+  if (!/^\d+$/.test(printed)) throw new GitFailed(args);
+  return Number(printed) * 1000;
+}
+
 export class OfflineRepo extends GitRepo {
   private readonly clock?: Clock;
 
@@ -30,7 +37,7 @@ export class OfflineRepo extends GitRepo {
     const left = this.clock ? this.clock.end - this.clock.now() : undefined;
     if (left !== undefined && left <= 0) throw new OutOfTime();
     try {
-      return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+      return execFileSync('git', [...gitArgs, ...args], {
         cwd: this.root,
         input,
         stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -42,8 +49,14 @@ export class OfflineRepo extends GitRepo {
       const { code, stderr } = error as NodeJS.ErrnoException & { stderr?: Buffer };
       if (code === 'ETIMEDOUT') throw new OutOfTime();
       if (/promisor|lazy fetching|missing (blob|tree)|unable to read/i.test(String(stderr ?? ''))) throw new MissingObject();
-      throw error;
+      throw new GitFailed(args);
     }
+  }
+
+  /** In milliseconds. */
+  async commitTime(sha: string): Promise<number> {
+    const args = ['show', '-s', '--format=%ct', sha];
+    return timeOf((await this.git(args)).trim(), args);
   }
 
   override async git(args: string[]): Promise<string> {

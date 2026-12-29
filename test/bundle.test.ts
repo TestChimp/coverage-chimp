@@ -264,3 +264,63 @@ test('a run of a part of the suite is partial, with the count of the whole suite
   assert.deepEqual(bundle.partial, { reason: 'Only the tests selected by the Playwright arguments ran.', testsRun: 1, testsTotal: 3 });
   assert.match(result.stdout, /Partial run: 1 of 3 tests ran/);
 });
+
+/** Settings of a user that change what git prints, with a signed commit at HEAD. */
+function signedRepoInput(): BuildInput {
+  const given = input();
+  // Stands for gpg: it signs, and says what it thinks of a signature.
+  const gpg = path.join(tempDir('chimp-gpg'), 'gpg');
+  fs.writeFileSync(
+    gpg,
+    `#!/bin/sh
+case "$*" in
+  *--verify*) cat >/dev/null; echo '[GNUPG:] GOODSIG 0 toy'; echo 'gpg: Good signature' >&2 ;;
+  *) cat >/dev/null; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'; echo '[GNUPG:] SIG_CREATED ' >&2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: given.repo, encoding: 'utf8' });
+  for (const [name, value] of [
+    ['user.name', 'Priyanka'], ['user.email', EMAIL], ['gpg.format', 'openpgp'], ['gpg.program', gpg], ['log.showSignature', 'true'],
+    ['color.ui', 'always'], ['core.pager', 'false'],
+  ]) git('config', name!, value!);
+  git('commit', '-q', '-S', '--allow-empty', '-m', 'signed one');
+  git('commit', '-q', '-S', '--allow-empty', '-m', 'signed two');
+  assert.match(git('show', '-s', '--format=%ct', 'HEAD'), /signature/);
+  return given;
+}
+
+test('a user\'s git settings, such as showing signatures, do not change what is read', async () => {
+  const { bundle, notes } = await buildBundle(signedRepoInput());
+  assert.match(bundle.commit.date, /^\d{4}-/);
+  assert.ok(bundle.startPoints.length > 0, notes.join(' '));
+  assert.ok(!notes.some((n) => /could not be read|failed/.test(n)), notes.join(' '));
+});
+
+/** A git that does `broken` for `git show`, in front of the real one. */
+async function withBrokenShow(broken: string, body: () => Promise<unknown>): Promise<void> {
+  const dir = tempDir('chimp-git');
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = show ] && { ${broken}; }; done\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${dir}:${before}`;
+  try {
+    await body();
+  } finally {
+    process.env.PATH = before;
+  }
+}
+
+test('a git command that fails or prints something else is named, and gives no other reason', async () => {
+  const given = input();
+  for (const broken of ['exit 128', 'echo surprise; exit 0']) {
+    await withBrokenShow(broken, () =>
+      assert.rejects(buildBundle(given), (error: Error) => {
+        assert.match(error.message, /`git show -s --format=%ct [0-9a-f]+` failed/);
+        assert.doesNotMatch(error.message, /too wide|no git commit/);
+        return true;
+      }),
+    );
+  }
+});

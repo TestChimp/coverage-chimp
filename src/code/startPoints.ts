@@ -40,11 +40,11 @@ export async function findStartPoints(repo: string): Promise<StartPoints> {
     notes.push('This is a shallow clone, so older history and some start points are missing.');
   }
   if (!(await orNone('symbolic-ref', '-q', 'HEAD'))) notes.push('HEAD is detached, so no branch is checked out.');
-  const headTime = Number(await say('show', '-s', '--format=%ct', head)) * 1000;
+  const headTime = await git.commitTime(head);
 
   const found: { kind: Kind; sha: string; time: number; label: string }[] = [];
   const at = async (kind: Kind, sha: string, label: string) =>
-    found.push({ kind, sha, label, time: Number(await say('show', '-s', '--format=%ct', sha)) * 1000 });
+    found.push({ kind, sha, label, time: await git.commitTime(sha) });
 
   const format = '--format=%(refname:strip=2)%00%(objectname)%00%(*objectname)%00%(committerdate:unix)%00%(*committerdate:unix)';
   const tags = (await say('for-each-ref', '--merged', head, format, 'refs/tags'))

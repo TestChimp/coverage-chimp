@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { parse } from 'yaml';
-import { gitEnv } from '../run/env.ts';
+import { gitArgs, gitEnv } from '../run/env.ts';
 import { buildSpec, SpecLimit, type SpecDoc } from './spec.ts';
 
 export type { SpecDoc } from './spec.ts';
@@ -16,7 +16,7 @@ const UNREADABLE = 'The spec could not be read at this commit.';
 const TOO_MUCH = 'The spec is too large or recursive, so it was not used.';
 
 function git(repo: string, ...args: string[]): string {
-  return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+  return execFileSync('git', [...gitArgs, ...args], {
     cwd: repo,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],

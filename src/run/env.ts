@@ -42,6 +42,12 @@ const REPORTER_WRITES = ['TESTCHIMP_CODE_COVERAGE_ACTIVE'];
 /** For every git command of ours: nothing is fetched, not even what a partial clone lacks, and nothing is asked. */
 export const gitEnv = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' };
 
+/** Before every git command of ours, so that no setting of the user's changes what it prints or runs. */
+export const gitArgs = [
+  '--no-optional-locks',
+  ...['core.fsmonitor=false', 'log.showSignature=false', 'core.pager=cat', 'color.ui=false'].flatMap((setting) => ['-c', setting]),
+];
+
 /** Keeps the Go tools and git from fetching anything, in processes that only read what a run left. */
 export const offlineEnv = { GOTOOLCHAIN: 'local', GOPROXY: 'off', ...gitEnv };
 

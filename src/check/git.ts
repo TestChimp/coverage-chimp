@@ -1,7 +1,7 @@
 /** What the repo's history says. Read only: no index refresh, no hook or monitor of the repo's, and never a fetch. */
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { gitEnv } from '../run/env.ts';
+import { gitArgs, gitEnv } from '../run/env.ts';
 
 export interface GitState {
   repo: boolean;
@@ -15,7 +15,7 @@ export interface GitState {
 const SOURCE = /\.(c?js|mjs|jsx|c?ts|mts|tsx|vue|svelte|py|java|kt|go|cs|rs)$/i;
 
 function git(dir: string, ...args: string[]): string {
-  return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+  return execFileSync('git', [...gitArgs, ...args], {
     cwd: dir,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],

@@ -7,3 +7,10 @@ export class CliError extends Error {
     this.exitCode = exitCode;
   }
 }
+
+/** Says which command it was, so that nothing else is taken for the cause. */
+export class GitFailed extends CliError {
+  constructor(args: string[]) {
+    super(`There is no report: the command \`git ${args.join(' ')}\` failed. Run it in your repo to see why.`, 1);
+  }
+}

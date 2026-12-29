@@ -6,6 +6,7 @@ import type { CodeCoverageConfig } from '@testchimp/code-coverage';
 import { readSpecAt, type SpecDoc } from '../api/gitSpec.ts';
 import { compare, type Compared } from './compare.ts';
 import { byText, capped, publishable } from './publish.ts';
+import { GitFailed } from '../errors.ts';
 import { MissingObject, NOT_HERE, OfflineRepo, OutOfTime, TimedCache, type Clock } from './repo.ts';
 import type { StartPoint } from './startPoints.ts';
 
@@ -76,7 +77,7 @@ export async function changesSince(repo: string, points: StartPoint[], budgetMs:
         break;
       }
       result.notes.push(
-        `Start point ${point.label} is left out: ${error instanceof MissingObject ? NOT_HERE : 'its history could not be read.'}`,
+        `Start point ${point.label} is left out: ${error instanceof MissingObject ? NOT_HERE : error instanceof GitFailed ? error.message : 'its history could not be read.'}`,
       );
     }
     done++;

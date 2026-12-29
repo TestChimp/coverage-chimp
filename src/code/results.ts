@@ -225,7 +225,7 @@ async function unitReports(
 ): Promise<lib.CoverageByPath | undefined> {
   const entries = (component.testReports ?? []).filter((entry) => entry.layers.includes('unit'));
   if (!entries.length) return undefined;
-  const committed = Number((await git.git(['show', '-s', '--format=%ct', head])).trim()) * 1000;
+  const committed = await git.commitTime(head);
   const newest = files.reduce((latest, f) => Math.max(latest, modified(path.join(git.root, f.path))), committed);
   const paths = new Set(files.map((f) => f.path));
   const resolve: lib.ResolvePath = (report, sources) => {

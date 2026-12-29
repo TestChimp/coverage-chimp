@@ -14,10 +14,11 @@ import { changesSince, type Since, type SpecRef } from '../code/changes.ts';
 import { byText } from '../code/publish.ts';
 import { codeResults, type CodeFunction, type Component } from '../code/results.ts';
 import { findStartPoints } from '../code/startPoints.ts';
-import { CliError } from '../errors.ts';
+import { timeOf } from '../code/repo.ts';
+import { CliError, GitFailed } from '../errors.ts';
 import type { ApiCapture } from '../run/apiCapture.ts';
 import type { CollectorResult } from '../run/collectors.ts';
-import { gitEnv } from '../run/env.ts';
+import { gitArgs, gitEnv } from '../run/env.ts';
 import { scrub } from './scrub.ts';
 import { tooWide } from './validate.ts';
 
@@ -100,20 +101,25 @@ export async function buildBundle(input: BuildInput): Promise<Built> {
 
 async function build(input: BuildInput): Promise<Built> {
   const repo = fs.realpathSync(input.repo);
-  const git = (...args: string[]) =>
-    execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-      cwd: repo,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      env: { ...process.env, ...gitEnv },
-    }).trim();
-  let sha: string;
-  try {
-    sha = git('rev-parse', '--verify', '--quiet', 'HEAD^{commit}');
-  } catch {
-    throw new CliError('Nothing can be reported: coverage is tied to commits, and there is no git commit here.', 1);
-  }
-  const date = new Date(Number(git('show', '-s', '--format=%ct', sha)) * 1000).toISOString();
+  const git = (...args: string[]) => {
+    try {
+      return execFileSync('git', [...gitArgs, ...args], {
+        cwd: repo,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ...gitEnv },
+      }).trim();
+    } catch (error) {
+      const { status, stderr } = error as { status?: number; stderr?: string };
+      // These two answers of `rev-parse` mean that there is no commit. Anything else is a failure.
+      if (args[0] === 'rev-parse' && (status === 1 || /not a git repository/i.test(stderr ?? ''))) return '';
+      throw new GitFailed(args);
+    }
+  };
+  const sha = git('rev-parse', '--verify', '--quiet', 'HEAD^{commit}');
+  if (!sha) throw new CliError('Nothing can be reported: coverage is tied to commits, and there is no git commit here.', 1);
+  const shown = ['show', '-s', '--format=%ct', sha];
+  const date = new Date(timeOf(git(...shown), shown)).toISOString();
   const tag = git('tag', '--points-at', sha).split('\n').sort(byText).find((t) => t && scrub(t) === t);
 
   // `check` has refused an invalid one before the run.
