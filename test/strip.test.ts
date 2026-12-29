@@ -4,9 +4,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { SpecDoc } from '../src/api/spec.ts';
-import { apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
+import { apiResult, apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
 import { templatePath } from '../src/api/paths.ts';
-import { ROOT, bodies, chimp, makeToy, readLog, runToy, tempDir, withServer, type Version } from './helpers.ts';
+import { ROOT, bodies, chimp, makeToy, readLog, start, runToy, tempDir, withServer, type Version } from './helpers.ts';
 
 const PLANTED = {
   email: 'jane.doe@corp.example',
@@ -395,4 +395,69 @@ test('check gives the ports and the local base URLs of the test code, which are 
     `http://localhost:${port}`,
   ].sort());
   assert.equal(checked.remoteBaseUrl, false, JSON.stringify(checked.baseUrls));
+});
+
+/** A copy of the built CLI with a copy of TestChimp's fixture of its own, which `change` may edit. */
+function cliWithFixture(change: (fixture: string) => void): string {
+  const dir = tempDir('chimp-cli');
+  fs.cpSync(path.join(ROOT, 'dist'), path.join(dir, 'dist'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
+  const link = (folder: string, but: string) => {
+    fs.mkdirSync(path.join(dir, folder), { recursive: true });
+    for (const name of fs.readdirSync(path.join(ROOT, folder))) {
+      if (name !== but) fs.symlinkSync(path.join(ROOT, folder, name), path.join(dir, folder, name));
+    }
+  };
+  link('node_modules', '@testchimp');
+  link('node_modules/@testchimp', 'playwright');
+  const fixture = path.join(dir, 'node_modules', '@testchimp', 'playwright');
+  fs.cpSync(path.join(ROOT, 'node_modules', '@testchimp', 'playwright'), fixture, { recursive: true });
+  change(fixture);
+  return path.join(dir, 'dist', 'cli.js');
+}
+
+function replaceIn(file: string, from: string, to: string): void {
+  const text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.includes(from), `${from} in ${file}`);
+  fs.writeFileSync(file, text.replace(from, to));
+}
+
+const UNSUPPORTED = /this @testchimp\/playwright version.*is not supported for API calls yet/i;
+const FIXTURE_CHANGES: [string, (fixture: string) => void, RegExp | null][] = [
+  ['as installed', () => {}, null],
+  ['the line of page calls changed', (f) => replaceIn(path.join(f, 'dist/api-coverage/capture.js'), 'endpoint: stripPath(url),', 'endpoint: stripPath( url ),'), UNSUPPORTED],
+  ['the line of request calls changed', (f) => replaceIn(path.join(f, 'dist/api-coverage/request-capture.js'), 'endpoint: (0, capture_1.stripPath)(url),', 'endpoint: url,'), UNSUPPORTED],
+  ['a version we do not know', (f) => replaceIn(path.join(f, 'package.json'), '"version": "1.3.1"', '"version": "1.4.0"'), UNSUPPORTED],
+];
+
+for (const [what, change, reason] of FIXTURE_CHANGES) {
+  test(`API calls are ${reason ? 'not measured, with the reason' : 'measured'}: ${what}`, async () => {
+    const cli = cliWithFixture(change);
+    const toy = await makeToy('toy-cjs');
+    await withServer(toy, async () => {
+      const run = await start([cli, 'run', '--tests', toy.dir, '--run-dir', toy.runDir, '--json'], { env: toy.env }).done;
+      assert.equal(run.code, 0, run.stderr);
+      const { apiCapture } = JSON.parse(run.stdout);
+      const uploads = [...apiUploads(path.join(toy.runDir, 'collector.jsonl'))];
+      const result = apiResult(apiCapture, uploads, null, [`http://127.0.0.1:${toy.env.APP_PORT}`]);
+      if (!reason) {
+        assert.deepEqual(apiCapture, { status: 'measured' });
+        assert.equal(result.status === 'measured' && result.calls.length, 1, JSON.stringify(result));
+        return;
+      }
+      assert.equal(apiCapture.status, 'not_measured');
+      assert.match(apiCapture.reason, reason);
+      assert.match(run.stderr, /API calls were not measured\. This @testchimp\/playwright version/);
+      assert.deepEqual(result, apiCapture);
+    });
+  });
+}
+
+test('calls that all came without an address, or a capture that never loaded, are not an empty list', () => {
+  const uploads = [upload([call('/users', { origin: undefined })])];
+  const lost = apiResult({ status: 'measured' }, uploads, null, [APP]);
+  assert.equal(lost.status, 'not_measured');
+  assert.match(lost.status === 'not_measured' ? lost.reason : '', /where they went/);
+  // No calls at all is a result: the tests made none.
+  assert.equal(apiResult({ status: 'measured' }, [], null, [APP]).status, 'measured');
 });

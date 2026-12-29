@@ -3,6 +3,7 @@
  * Playwright's `test` without any change to the project. What concerns servers is in `servers.cts`.
  */
 import childProcess = require('node:child_process');
+import fs = require('node:fs');
 import Module = require('node:module');
 import path = require('node:path');
 import url = require('node:url');
@@ -23,7 +24,7 @@ const CODE_COVERAGE = /[\\/]@testchimp[\\/]code-coverage[\\/]dist[\\/]index\.cjs
 const PLAYWRIGHT_TEST = /[\\/]node_modules[\\/]playwright[\\/]test\.js$/;
 const TESTCHIMP_RUNTIME = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]runtime\.js$/;
 const TESTCHIMP_REPORTER = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]reporter\.js$/;
-const API_CAPTURE = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]api-coverage[\\/](capture|request-capture)\.js$/;
+const API_CAPTURE = /([\\/]@testchimp[\\/]playwright)[\\/]dist[\\/]api-coverage[\\/](capture|request-capture)\.js$/;
 const WORKER = /[\\/]playwright[\\/]lib[\\/]worker[\\/](workerMain|workerProcessEntry)\.js$/;
 
 /**
@@ -162,13 +163,26 @@ function hookLoad(): void {
   };
 }
 
-/** Has TestChimp's fixture say which host each captured API call went to. */
+/**
+ * Has TestChimp's fixture say which host each captured API call went to. The text is changed as Node compiles it: no
+ * file is written. What happened is noted, so that calls are not reported when it did not work.
+ */
 function keepOrigins(): void {
   const prototype = (Module as unknown as { prototype: { _compile(content: string, filename: string, ...rest: unknown[]): unknown } })
     .prototype;
   const compile = prototype._compile;
   prototype._compile = function (this: unknown, content, filename, ...rest) {
-    return compile.call(this, API_CAPTURE.test(filename) ? hooks.addOrigin(filename, content) : content, filename, ...rest);
+    const found = API_CAPTURE.exec(filename);
+    if (!found) return compile.call(this, content, filename, ...rest);
+    const changed = hooks.addOrigin(content);
+    let version: string | null = null;
+    try {
+      version = JSON.parse(fs.readFileSync(filename.slice(0, found.index) + `${found[1]}/package.json`, 'utf8')).version;
+    } catch {
+      // Then it is not one we know.
+    }
+    note(`api-capture ${JSON.stringify({ file: found[2], version, changed: !!changed })}`);
+    return compile.call(this, changed ?? content, filename, ...rest);
   };
 }
 

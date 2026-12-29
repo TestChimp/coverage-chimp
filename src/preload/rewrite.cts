@@ -25,10 +25,6 @@ const KEEPS_PATH = /endpoint: (?:stripPath|\(0, capture_1\.stripPath\))\(url\),/
 const ORIGIN = 'origin: (() => { try { return new URL(url).origin; } catch { return undefined; } })(),';
 
 /** Without the host it cannot be told whether a call was to the app or to someone else's service. */
-export function addOrigin(filename: string, source: string): string {
-  if (!KEEPS_PATH.test(source)) {
-    process.stderr.write(`coverage-chimp: ${filename} has an unexpected shape, API calls will not be in the report.\n`);
-    return source;
-  }
-  return source.replace(KEEPS_PATH, (kept) => `${kept} ${ORIGIN}`);
+export function addOrigin(source: string): string | undefined {
+  return KEEPS_PATH.test(source) ? source.replace(KEEPS_PATH, (kept) => `${kept} ${ORIGIN}`) : undefined;
 }

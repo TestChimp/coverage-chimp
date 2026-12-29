@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { isLocalHost, parseAddress } from '../check/urls.ts';
+import type { ApiCapture } from '../run/apiCapture.ts';
 import { segmentsOf, templatePath } from './paths.ts';
 import { METHODS, safeName, safeValue, type Parameter, type Scalar, type Schema, type SpecDoc } from './spec.ts';
 
@@ -348,4 +349,18 @@ export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, o
 
 export function stripCalls(raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): ApiCall[] {
   return stripCallsCounted(raw, spec, origins).calls;
+}
+
+export type ApiResult =
+  | { status: 'measured'; calls: ApiCall[]; dropped: Dropped }
+  | { status: 'not_measured'; reason: string };
+
+/** What the report may say of API calls. An empty list means the tests made none, so nothing else may give one. */
+export function apiResult(capture: ApiCapture, raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): ApiResult {
+  if (capture.status !== 'measured') return capture;
+  const { calls, dropped } = stripCallsCounted(raw, spec, origins);
+  if (!calls.length && dropped.unknownOrigin && !dropped.otherOrigin && !dropped.staticFile) {
+    return { status: 'not_measured', reason: 'The captured API calls do not say where they went, so none can be reported.' };
+  }
+  return { status: 'measured', calls, dropped };
 }

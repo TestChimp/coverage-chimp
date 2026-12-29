@@ -158,6 +158,7 @@ async function main(argv: string[]): Promise<number> {
       interrupted: result.interrupted,
       wrapped: result.wrapped,
       collectors: result.collectors,
+      apiCapture: result.apiCapture,
       warnings: checked.urlWarnings,
       inspectors,
       // The log is gone by now unless it was asked for.
@@ -167,6 +168,7 @@ async function main(argv: string[]): Promise<number> {
       if (reason) say(`\n${component} (${type}) was not measured. ${reason}\n`);
       if (note) say(`\nNote on ${component} (${type}): ${note}\n`);
     }
+    if (result.apiCapture.status !== 'measured') say(`\nAPI calls were not measured. ${result.apiCapture.reason}\n`);
     say(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
     if (result.interrupted) return 130;
     return error ? 1 : 0;

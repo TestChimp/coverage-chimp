@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
+import { judgeApiCapture, type ApiCapture } from './apiCapture.js';
 import { startCollector, type Collector } from './collector.js';
 import { collectorResults, parseEndpoint, type CollectorResult, type Seen } from './collectors.js';
 import { collectPython, judgePython, readProject, pythonNotes, writePythonSettings, type Project, type PythonSettings } from './deferred.js';
@@ -58,6 +59,8 @@ export interface RunResult {
   collectors: CollectorResult[];
   /** Playwright started a `webServer` in a way we do not know, so we could neither clean it nor read it. */
   unrecognisedServer: boolean;
+  /** Whether the API calls in the log can be reported. */
+  apiCapture: ApiCapture;
   collectorLog: string;
 }
 
@@ -217,6 +220,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
         problems,
         jacocoRefused: logged(preloadLog, /^\d+ refused download /m),
       }),
+      apiCapture: judgeApiCapture(matches(preloadLog, /^\d+ api-capture (\{.*\})$/gm).map(([, json]) => JSON.parse(json!))),
       collectorLog,
     };
     await options.consume?.(result);
