@@ -209,7 +209,8 @@ async function main(argv: string[]): Promise<number> {
         tests,
         collectors: result.collectors,
         apiCapture: result.apiCapture,
-        origins: appOrigins(checked),
+        // A server that is measured is the app too, such as an API that the tests also call directly.
+        origins: [...appOrigins(checked), ...inspect.map(({ appPort }) => `http://127.0.0.1:${appPort}`)],
         blindSpots: checked.blindSpots,
         cliVersion: version(),
         createdAt: new Date().toISOString(),
