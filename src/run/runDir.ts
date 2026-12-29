@@ -68,7 +68,7 @@ export function prepareRunDir(requested: string, testsDir: string): string {
     throw new CliError(`The run folder cannot be inside the repo: ${runDir}`, 2);
   }
   const found = fs.statSync(runDir, { throwIfNoEntry: false });
-  if (found && !(found.isDirectory() && (fs.existsSync(path.join(runDir, MARKER)) || !fs.readdirSync(runDir).length))) {
+  if (found && !(found.isDirectory() && fs.existsSync(path.join(runDir, MARKER)))) {
     throw new CliError(`The run folder exists and is not one of ours: ${runDir}`, 2);
   }
   fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });

@@ -227,6 +227,16 @@ test('--run-dir refuses the repo and folders that are not ours', async () => {
   assert.equal(existing.code, 2, existing.stderr);
   assert.equal(fs.statSync(theirs).mode & 0o777, 0o755);
   assert.deepEqual(fs.readdirSync(theirs), ['keep']);
+
+  // Their files of the names we write stay, in the repo and elsewhere, and an empty folder of theirs is not taken.
+  for (const dir of [toy.dir, theirs]) fs.writeFileSync(path.join(dir, 'bundle.json'), 'theirs');
+  for (const dir of [toy.dir, theirs]) {
+    assert.equal((await run(dir)).code, 2);
+    assert.equal(fs.readFileSync(path.join(dir, 'bundle.json'), 'utf8'), 'theirs');
+  }
+  const empty = tempDir();
+  assert.equal((await run(empty)).code, 2);
+  assert.deepEqual(fs.readdirSync(empty), []);
 });
 
 /** Adds a `globalSetup` that starts a background process and writes its pid. */

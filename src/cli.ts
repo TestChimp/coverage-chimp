@@ -13,7 +13,7 @@ import { describe } from './check/print.js';
 import { edge } from './check/redact.js';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
-import { defaultRunsDir, removeOldRuns } from './run/runDir.js';
+import { defaultRunsDir, prepareRunDir, removeOldRuns } from './run/runDir.js';
 import { deleteReport, findRun, upload } from './upload.js';
 
 const USAGE = `Usage: coverage-chimp check --tests <folder with the Playwright config> [--json] [-- <playwright args>]
@@ -195,6 +195,8 @@ async function main(argv: string[]): Promise<number> {
     }
     const workedOut = new Set(inspectors.filter((i) => i.from !== '--inspect').map((i) => i.inspectorPort));
     const noPort = new Map(checked.inspectUnresolved.flatMap((u) => (u.inspectorPort ? [[u.inspectorPort, u.reason]] : [])));
+    // Refused here, before anything is deleted or written, if it is in the repo or not ours.
+    prepareRunDir(command.runDir, checked.testsDir);
     removeOldRuns();
     let built: Built | undefined;
     const bundleFile = path.join(path.resolve(command.runDir), 'bundle.json');
