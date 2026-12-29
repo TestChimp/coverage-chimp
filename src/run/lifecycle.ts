@@ -23,6 +23,8 @@ export interface RunOptions {
   inspect: { appPort: number; inspectorPort: number }[];
   /** Why no app port is known for an inspector port, when one was looked for. */
   noPort?: Map<number, string>;
+  /** Inspector ports whose app port was worked out, and so has to be confirmed by what runs there. */
+  workedOut?: Set<number>;
   /**
    * Stop servers with SIGTERM, and SIGKILL ten seconds later, when a collector only gets its data as the server exits.
    */
@@ -200,7 +202,8 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
         inspect: options.inspect,
         noPort: options.noPort,
         busyPorts,
-        inspectors: collector.inspectors(),
+        workedOut: options.workedOut,
+        inspectors: collector.inspectors().map((r) => ({ ...r, script: realPath(r.script, r.cwd), cwd: realPath(r.cwd) })),
         userServers,
         seen: matches(preloadLog, /^\d+ seen (\{.*\})$/gm).map(([, json]) => JSON.parse(json!) as Seen),
         exited: new Set(matches(preloadLog, /^\d+ inspector-exit (\d+)$/gm).map(([, port]) => Number(port))),
@@ -250,6 +253,17 @@ async function findUserServers(
     }
   }
   return found;
+}
+
+/** With links resolved, as far as the file is there. */
+function realPath(file: string | undefined, from = '/'): string | undefined {
+  if (file === undefined) return undefined;
+  const absolute = path.resolve(from, file);
+  try {
+    return fs.realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

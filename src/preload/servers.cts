@@ -79,7 +79,7 @@ function openFor(server: net.Server, ports: Map<number, number>): void {
   } catch {
     // Node was built without an inspector.
   }
-  tell(env.INSPECTOR_ROUTE, { appPort: address.port, inspectorPort, opened, id });
+  tell(env.INSPECTOR_ROUTE, { appPort: address.port, inspectorPort, opened, id, script: process.argv[1], cwd: process.cwd() });
 }
 
 let exitWatched = false;

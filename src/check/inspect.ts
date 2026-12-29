@@ -1,6 +1,8 @@
 /**
- * Which app port goes with which `node-inspector` endpoint, so that nobody has to type `--inspect`. A wrong pair cannot
- * give a wrong number (the run checks who answered), but it gives none, so a pair is only made when it is clear.
+ * Which app port goes with which `node-inspector` endpoint, so that nobody has to type `--inspect`. A wrong pair would
+ * report another server's coverage as the component's: the run only checks that the server it paired is the one that
+ * answered. So a pair needs something that points at the component, and the run then counts it only if the script or
+ * folder of the server that opened the inspector is inside the component, or is its Next.js server.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +18,8 @@ export interface Server {
 }
 
 export interface InspectPlan {
-  inspect: { appPort: number; inspectorPort: number; component: string }[];
+  /** `running` when the app was already up, and one process was shown to have both ports. */
+  inspect: { appPort: number; inspectorPort: number; component: string; running?: true }[];
   unresolved: { component: string; endpoint: string; inspectorPort?: number; reason: string }[];
 }
 
@@ -42,7 +45,20 @@ export function expanded({ command, cwd }: Pick<Server, 'command' | 'cwd'>): str
   return texts.join(' ; ');
 }
 
-/** How clearly a server is the one that runs a component. */
+const inside = (file: string, root: string) => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+/** The paths a command names that exist, resolved from the folder it runs them in. */
+function namedPaths(server: Server, text: string): string[] {
+  const changed = /(?:^|&&|;)\s*cd\s+([^\s;&|"']+)/.exec(server.command)?.[1];
+  const dirs = [server.cwd, ...(changed ? [path.resolve(server.cwd, changed)] : [])];
+  return text
+    .split(/[\s;&|"'=]+/)
+    .filter((word) => /[./]/.test(word) && !word.startsWith('-') && !/^\.{1,2}\/?$/.test(word))
+    .flatMap((word) => dirs.map((dir) => path.resolve(dir, word)))
+    .filter((file) => fs.existsSync(file));
+}
+
+/** How clearly a server is the one that runs a component. Nothing points at the component when it is 0. */
 function score(
   server: Server,
   text: string,
@@ -50,14 +66,15 @@ function score(
   root: string,
   basePorts: number[],
 ): number {
-  const cwd = path.relative(root, server.cwd).split(path.sep).join('/');
-  const roots = component.sourceRoots.map((r) => path.posix.normalize(r).replace(/\/$/, ''));
+  const roots = component.sourceRoots.map((r) => path.resolve(root, r));
   const words = ` ${text} `;
   const mentions = (name: string) => new RegExp(`(^|[^\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w-])`).test(words);
+  const relative = roots.map((r) => path.relative(root, r).split(path.sep).join('/')).filter(Boolean);
   let points = 0;
-  if (cwd && !cwd.startsWith('..') && roots.some((r) => r === cwd || r.startsWith(`${cwd}/`) || cwd.startsWith(`${r}/`))) points += 2;
-  if (roots.some((r) => r !== '.' && !GENERIC.has(r.split('/')[0]!) && mentions(r.split('/')[0]!))) points += 2;
-  else if (roots.some((r) => r !== '.' && mentions(`cd ${r.split('/')[0]}`))) points += 2;
+  if (roots.some((r) => inside(server.cwd, r))) points += 2;
+  const inRoots = namedPaths(server, text).some((file) => roots.some((r) => inside(file, r)));
+  // A folder is mentioned whole: `packages/web` says nothing of `packages/api`.
+  if (inRoots || relative.some((r) => (!GENERIC.has(r) && mentions(r)) || mentions(`cd ${r}`))) points += 2;
   if (component.framework === 'next' && /(^|[\s/.])next(?=$|[\s/])/.test(words)) points += 2;
   // A component whose code also runs in the browser is served where the browser goes.
   if (component.collectors.some((c) => c.type === 'browser') && basePorts.includes(server.port!)) points += 2;
@@ -87,7 +104,6 @@ export function planInspectors(
     .filter(({ server, text }) => server.port !== undefined && !NOT_NODE.test(text) && !FRONTEND_ONLY.test(text));
 
   const best = endpoints.map(({ component }) => {
-    if (endpoints.length === 1 && usable.length === 1) return usable[0];
     const scored = usable.map((u) => ({ u, points: score(u.server, u.text, component, root, basePorts) }));
     const top = Math.max(0, ...scored.map((s) => s.points));
     const winners = scored.filter((s) => top > 0 && s.points === top);
@@ -99,9 +115,10 @@ export function planInspectors(
     const name = redact(component.name);
     const found = best[i];
     const clear = found && best.filter((b) => b === found).length === 1;
-    const appPort = (inspectorPort === undefined ? undefined : running.get(inspectorPort)) ?? (clear ? found.server.port : undefined);
+    const up = inspectorPort === undefined ? undefined : running.get(inspectorPort);
+    const appPort = up ?? (clear ? found.server.port : undefined);
     if (appPort !== undefined && inspectorPort !== undefined) {
-      plan.inspect.push({ appPort, inspectorPort, component: name });
+      plan.inspect.push({ appPort, inspectorPort, component: name, ...(up !== undefined && { running: true as const }) });
       return;
     }
     const listening = servers.flatMap((s) => (s.port === undefined ? [] : [s.port]));

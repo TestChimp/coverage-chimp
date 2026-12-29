@@ -24,6 +24,9 @@ export interface InspectorReport {
   opened: boolean;
   /** Of the inspector that was opened. No other process has the same. */
   id?: string;
+  /** What the process runs, and the folder it is in. */
+  script?: string;
+  cwd?: string;
 }
 
 export interface Collector {

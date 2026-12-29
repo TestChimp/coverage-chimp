@@ -964,3 +964,18 @@ test('two servers started with coverage run are tied to their components too', a
   await addSecondPython(toy, 'py2/server.py', '-m coverage run');
   assertMeasured(await run(toy, inspect(toy)), 'py/coverage-py', 'second/coverage-py');
 });
+
+// `check` pairs this server by the file its command names. What it runs is a script outside the component.
+test('a worked out inspector pair counts only when the server that opened it is inside the component', async () => {
+  const toy = await makeToy('toy-webserver');
+  fs.writeFileSync(path.join(toy.dir, 'boot.cjs'), "require('./server/index.cjs');\n");
+  command(toy, 'exec node server/index.cjs', 'exec node boot.cjs server/index.cjs');
+  commit(toy);
+  const found = await run(toy);
+  assertNotMeasured(found, 'server/node-inspector', /worked out.*pass --inspect/);
+  const pair = `server.*app port ${toy.env.APP_PORT}.*inspector port ${toy.env.INSPECTOR_PORT}`;
+  assert.match(found.stderr, new RegExp(`Inspector: ${pair}.*worked out`));
+  const given = await run(toy, inspect(toy));
+  assertMeasured(given, 'server/node-inspector');
+  assert.match(given.stderr, new RegExp(`Inspector: ${pair}.*--inspect`));
+});

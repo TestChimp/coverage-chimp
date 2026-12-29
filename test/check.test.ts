@@ -540,3 +540,35 @@ ${RAN}`);
   assert.match(run.stderr, /login\.example\.com \(tests\/toy\.spec\.js:4\)/);
   assert.ok(fs.existsSync(path.join(toy.out, 'ran')));
 });
+
+const nodeComponent = (name: string, root: string, port: number) => ({
+  name,
+  language: 'javascript',
+  sourceRoots: [root],
+  collectors: [{ type: 'node-inspector', endpoints: [`127.0.0.1:${port}`] }],
+});
+
+for (const [how, servers] of [
+  [
+    'a server that only shares the top folder',
+    `[ { command: 'node packages/web/server.cjs', port: 4001 }, { command: 'sh ./start.sh api', port: 4002 } ]`,
+  ],
+  [
+    'the only Node server, beside one in a container',
+    `[ { command: 'node packages/web/server.cjs', port: 4001 }, { command: 'docker compose up api', port: 4002 } ]`,
+  ],
+  ['the only server there is, with nothing to say it is the one', `[ { command: 'node packages/web/server.cjs', port: 4001 } ]`],
+] as const) {
+  test(`no inspector pair is made for ${how}`, async () => {
+    const toy = await makeToy('toy-webserver');
+    write(toy, 'packages/web/server.cjs', '1;\n');
+    write(toy, 'packages/api/router.cjs', '1;\n');
+    write(toy, 'start.sh', 'exit 0\n');
+    write(toy, 'playwright.config.js', `module.exports = { testDir: 'tests', webServer: ${servers} };\n`);
+    config(toy, (c) => (c.components = [nodeComponent('api', 'packages/api', 9301)]));
+    const { json } = await check(toy);
+    // The command that names the component may still be paired; the web server never is.
+    assert.deepEqual(json.inspect.filter((i: any) => i.appPort === 4001), []);
+    if (!json.inspect.length) assert.match(json.inspectUnresolved[0].reason, /--inspect <app port>:9301/);
+  });
+}

@@ -126,8 +126,22 @@ async function main(argv: string[]): Promise<number> {
         (found) => !command.inspect.some((i) => i.appPort === found.appPort || i.inspectorPort === found.inspectorPort),
       ),
     ];
+    const component = (port: number) =>
+      [...checked.inspect, ...checked.inspectUnresolved].find((i) => i.inspectorPort === port)?.component;
+    const inspectors = inspect.map(({ appPort, inspectorPort }) => {
+      const found = checked.inspect.find((i) => i.appPort === appPort && i.inspectorPort === inspectorPort);
+      const given = command.inspect.some((i) => i.appPort === appPort && i.inspectorPort === inspectorPort);
+      const from = given ? '--inspect' : found?.running ? 'running-app' : 'config';
+      return { component: component(inspectorPort), appPort, inspectorPort, from };
+    });
+    const how = { '--inspect': 'given with --inspect', 'running-app': 'the app already running', config: 'worked out from the config' };
+    for (const i of inspectors) {
+      const whose = i.component ? `${i.component}, ` : '';
+      process.stderr.write(`Inspector: ${whose}app port ${i.appPort}, inspector port ${i.inspectorPort} (${how[i.from as keyof typeof how]}).\n`);
+    }
+    const workedOut = new Set(inspectors.filter((i) => i.from === 'config').map((i) => i.inspectorPort));
     const noPort = new Map(checked.inspectUnresolved.flatMap((u) => (u.inspectorPort ? [[u.inspectorPort, u.reason]] : [])));
-    const result = await runSuite({ ...command, inspect, noPort, softStop: true, outputToStderr: command.json });
+    const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json });
     const error = failure(result);
     report({
       ok: !error,
@@ -139,6 +153,7 @@ async function main(argv: string[]): Promise<number> {
       wrapped: result.wrapped,
       collectors: result.collectors,
       warnings: checked.urlWarnings,
+      inspectors,
       // The log is gone by now unless it was asked for.
       ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });

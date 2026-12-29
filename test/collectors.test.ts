@@ -72,3 +72,26 @@ test('a Python result needs every server hooked and one of them to have run the 
   assert.equal(only({}).status, 'measured');
   assert.equal(only({}).note, 'a note');
 });
+
+test('a worked out pair counts when the server is inside the component, or is the Next server of it', () => {
+  const next: any = {
+    root: '/repo',
+    config: {
+      components: [
+        { ...component('server', { type: 'node-inspector', endpoints: ['127.0.0.1:9229'] }), framework: 'next', sourceRoots: ['src'] },
+      ],
+    },
+  };
+  const status = (project: any, script: string, cwd = '/repo') => {
+    const inspectors = [{ ...served.inspectors[0]!, script, cwd }];
+    return collectorResults(project, { ...served, inspectors, workedOut: new Set([9229]) })[0]!.status;
+  };
+  assert.equal(status(node, '/repo/server/index.js'), 'measured');
+  assert.equal(status(node, '/repo/index.js', '/repo/server'), 'measured');
+  assert.equal(status(node, '/repo/other/index.js'), 'not_measured');
+  assert.equal(status(next, '/repo/.next/standalone/server.js', '/repo/.next/standalone'), 'measured');
+  assert.equal(status(next, '/repo/node_modules/next/dist/bin/next'), 'measured');
+  assert.equal(status(next, '/repo/apps/other/.next/standalone/server.js'), 'not_measured');
+  assert.equal(status(next, '/repo/tools/mock.js'), 'not_measured');
+  assert.equal(status(node, '/repo/.next/standalone/server.js'), 'not_measured');
+});

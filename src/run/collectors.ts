@@ -1,4 +1,5 @@
 /** What became of each collector in the coverage config: measured, or why not. Never "measured" on a guess. */
+import path from 'node:path';
 import type { CollectorStatus, InspectorReport } from './collector.js';
 import type { Project } from './deferred.js';
 
@@ -23,6 +24,8 @@ export interface CollectorResult {
 export interface Evidence {
   inspect: { appPort: number; inspectorPort: number }[];
   noPort?: Map<number, string>;
+  /** Inspector ports whose app port `check` worked out, as against one the user gave. */
+  workedOut?: Set<number>;
   /** App ports something was listening on before the run. */
   busyPorts: Set<number>;
   inspectors: InspectorReport[];
@@ -125,7 +128,9 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
   switch (status) {
     case 'CODE_COLLECTOR_OK':
       // TestChimp says OK for whatever answered. Which process that was is checked here.
-      if (collector.type === 'node-inspector') return whyNotOurs(collector.endpoints, evidence);
+      if (collector.type === 'node-inspector') {
+        return whyNotOurs(collector.endpoints, evidence) ?? whyNotItsServer(component, collector.endpoints, evidence, project);
+      }
       if (!python) return undefined;
       if (!evidence.pythonHooked) return NO_HOOK;
       if (evidence.python?.blocked) return UNHOOKED_SERVER;
@@ -204,4 +209,45 @@ function whyNotEndpoint(endpoint: string, evidence: Evidence): string | undefine
   }
   if (evidence.exited.has(port)) return 'The server exited by itself before its coverage was read.';
   return 'Its coverage was not read while the server was running. Check the Playwright output.';
+}
+
+/**
+ * A pair that `check` worked out rests on what the config's commands look like. It counts only when the server that
+ * opened the inspector runs from inside the component.
+ */
+function whyNotItsServer(name: string, endpoints: string[], evidence: Evidence, project: Project): string | undefined {
+  const component = project.config.components.find((c) => c.name === name)!;
+  for (const endpoint of endpoints) {
+    const port = parseEndpoint(endpoint)?.port;
+    if (port === undefined || !evidence.workedOut?.has(port)) continue;
+    const stranger = evidence.inspectors.find((r) => r.inspectorPort === port && !isServerOf(component, r, project));
+    if (!stranger) continue;
+    const script = stranger.script ? path.relative(project.root, stranger.script) : '';
+    return (
+      `The app port of inspector port ${port} was worked out from the config, but the server that opened it ` +
+      `(${script && !script.startsWith('..') ? script : 'its script is not in this repo'}) is not inside its ` +
+      `sourceRoots. If it is the right server, pass --inspect ${stranger.appPort}:${port}.`
+    );
+  }
+  return undefined;
+}
+
+function isServerOf(
+  component: Project['config']['components'][number],
+  { script, cwd }: InspectorReport,
+  { root, config }: Project,
+): boolean {
+  const roots = component.sourceRoots.map((r) => path.resolve(root, r));
+  const all = config.components.flatMap((c) => c.sourceRoots.map((r) => path.resolve(root, r)));
+  const inside = (file: string, folder: string) => file === folder || file.startsWith(folder + path.sep);
+  // Inside one of its roots, and not inside another component's folder within that root.
+  const own = (file: string | undefined) =>
+    !!file && roots.some((r) => inside(file, r) && !all.some((other) => other.length > r.length && inside(file, other)));
+  if (own(script) || own(cwd)) return true;
+  if (component.framework !== 'next' || !script) return false;
+  // A Next.js server runs from its build or from the package, so it is told by the folder of the app.
+  const build = script.indexOf(`${path.sep}.next${path.sep}`);
+  const packaged = script.includes(`${path.sep}node_modules${path.sep}next${path.sep}`);
+  const app = build >= 0 ? script.slice(0, build) : packaged ? cwd : undefined;
+  return !!app && roots.some((r) => inside(r, app));
 }
