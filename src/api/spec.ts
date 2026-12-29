@@ -57,9 +57,8 @@ const MAX_LENGTH = 500;
  * A few lines can stand for more than any machine can walk, with anchors that hold themselves or each other, and all
  * of this runs without a pause. Past any of these the whole spec is not used.
  */
+/** Schemas written inside one another. A `$ref` starts again: what it points at is read on its own. */
 const MAX_DEPTH = 40;
-/** Schemas inside one another, those reached by `$ref` included. */
-const MAX_NESTED = 300;
 const MAX_NODES = 500_000;
 const MAX_MS = 5000;
 
@@ -111,7 +110,6 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   const prefix = swagger ? '#/definitions/' : '#/components/schemas/';
 
   let nodes = 0;
-  let nested = 0;
   const deadline = Date.now() + MAX_MS;
   function spend(count = 1): void {
     const before = nodes;
@@ -159,8 +157,10 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
 
   const names = new Map<string, string>();
   const schemas: Record<string, Schema> = {};
+  /** Schemas that are pointed at and not yet read, so that a long chain of models does not nest. */
+  const waiting: { name: string; node: unknown; file: string }[] = [];
 
-  /** A schema that is pointed at is kept once, so that one that contains itself ends. */
+  /** A schema that is pointed at is read and kept once, so that one that contains itself ends. */
   function shared(ref: unknown, file: string): Schema {
     const found = target(ref, file);
     if (!found) return {};
@@ -173,7 +173,7 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
       for (let i = 2; Object.hasOwn(schemas, name); i++) name = `${base}_${i}`;
       names.set(key, name);
       schemas[name] = {};
-      schemas[name] = schema(found.node, found.file, 0);
+      waiting.push({ name, node: found.node, file: found.file });
     }
     return { $ref: prefix + name };
   }
@@ -181,9 +181,8 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   function schema(node: unknown, file: string, depth: number): Schema {
     spend();
     if (!isNode(node)) return {};
-    if (depth > MAX_DEPTH || nested >= MAX_NESTED) throw new SpecLimit();
+    if (depth > MAX_DEPTH) throw new SpecLimit();
     spend([node.type, node.enum, node.required, node.allOf, node.oneOf, node.anyOf].reduce((n, v) => n + list(v).length, 0));
-    nested++;
     const out: Schema = '$ref' in node ? shared(node.$ref, file) : {};
     const inner = (value: unknown) => schema(value, file, depth + 1);
     const types = list(node.type).filter((t) => TYPES.includes(t));
@@ -204,7 +203,6 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     if (typeof node.additionalProperties === 'boolean') out.additionalProperties = node.additionalProperties;
     else if (isNode(node.additionalProperties)) out.additionalProperties = inner(node.additionalProperties);
     for (const key of ['allOf', 'oneOf', 'anyOf'] as const) if (Array.isArray(node[key])) out[key] = node[key].map(inner);
-    nested--;
     return out;
   }
 
@@ -293,6 +291,11 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     const key = `${base}/${segmentsOf(template).map(templateSegment).join('/')}`;
     // Two paths can come out the same.
     paths[key] = { ...operations, ...paths[key] };
+  }
+  // Grows while it is gone through, as one model points at the next.
+  for (let i = 0; i < waiting.length; i++) {
+    const { name, node, file } = waiting[i]!;
+    schemas[name] = schema(node, file, 0);
   }
   return {
     ...(swagger ? { swagger: version } : { openapi: version }),

@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { test } from 'node:test';
 import { loadSpecAt, readSpecAt } from '../src/api/gitSpec.ts';
+import { stripCalls } from '../src/api/strip.ts';
 import { git, tempDir } from './helpers.ts';
 
 function repoWith(files: Record<string, string | object>): { dir: string; sha: string } {
@@ -281,16 +282,6 @@ const HOSTILE: [string, Record<string, string>][] = [
   ['a billion laughs of merge keys', { 'openapi.yaml': `openapi: 3.0.0\n${merged}\n${answer('*m30')}` }],
   ['aliases that fan out in a schema', { 'openapi.yaml': `openapi: 3.0.0\nx0: &s0 {type: string}\n${Array.from({ length: 30 }, (_, i) => `x${i + 1}: &s${i + 1} {properties: {a: *s${i}, b: *s${i}}}`).join('\n')}\n${answer('*s30')}` }],
   ['a referenced file that is recursive', { 'openapi.yaml': `openapi: 3.0.0\n${answer('{$ref: "./s.yaml"}')}`, 's.yaml': '&a {properties: {p: *a, q: *a}}' }],
-  [
-    'a very long chain of $ref',
-    {
-      'openapi.json': JSON.stringify({
-        openapi: '3.0.0',
-        paths: { '/a': { get: { responses: { '200': { schema: { $ref: '#/x/0' } } } } } },
-        x: Array.from({ length: 20_000 }, (_, i) => ({ $ref: `#/x/${i + 1}` })),
-      }),
-    },
-  ],
   ['a version that is no string', { 'openapi.yaml': 'openapi: {toString: 1}\npaths: {}\n' }],
 ];
 
@@ -321,3 +312,42 @@ test('a format or a media type that the value filter takes is left out', async (
   const spec = await specOf({ openapi: '3.0.0', paths: { '/a': { get: { responses: { '200': { content } } } } } });
   assert.deepEqual(spec.paths['/a'].get.responses['200'], { content: { 'application/json': { schema: {} } } });
 });
+
+/** Models `M0` to `Mn-1`, each with properties that point at those `links` gives, and a path that answers `M0`. */
+function models(count: number, links: (i: number) => number[]) {
+  const schema = (i: number) => ({
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['model'] },
+      ...Object.fromEntries(links(i).map((to, n) => [`next${n}`, { $ref: `#/components/schemas/M${to}` }])),
+    },
+  });
+  const content = { 'application/json': { schema: { $ref: '#/components/schemas/M0' } } };
+  return {
+    openapi: '3.0.0',
+    paths: { '/a': { get: { responses: { '200': { content } } } } },
+    components: { schemas: Object.fromEntries(Array.from({ length: count }, (_, i) => [`M${i}`, schema(i)])) },
+  };
+}
+
+/** The same numbers every time. */
+const random = (i: number, n: number, count: number) => ((i * 7919 + n * 104729 + 13) % 1_000_003) % count;
+
+for (const [what, count, links] of [
+  ['a chain of 150 models', 150, (i: number) => (i < 149 ? [i + 1] : [])],
+  ['400 models that each point at three others', 400, (i: number) => [(i + 1) % 400, random(i, 1, 400), random(i, 2, 400)]],
+  ['a chain of 20,000 models', 20_000, (i: number) => (i < 19_999 ? [i + 1] : [])],
+] as [string, number, (i: number) => number[]][]) {
+  test(`${what} is read, and calls are stripped by it`, async () => {
+    const { dir, sha } = repoWith({ 'openapi.json': models(count, links) });
+    const started = Date.now();
+    const result = await readSpecAt(dir, sha, 'openapi.json');
+    assert.ok(Date.now() - started < 3000, `${Date.now() - started} ms`);
+    assert.ok(result.spec, result.spec === null ? result.reason : '');
+    assert.equal(Object.keys(result.spec.components!.schemas).length, count);
+    const body = JSON.stringify({ kind: 'model', next0: { kind: 'model', next0: { kind: 'model' } } });
+    const interaction = { endpoint: '/a', origin: 'http://localhost:1', httpMethod: 'GET', responseCode: 200, responsePayload: { kind: 'JSON', jsonBody: body } };
+    const [call] = stripCalls([{ interactions: [interaction] }], result.spec, ['http://localhost:1']);
+    assert.deepEqual(call!.responseFields, ['/kind', '/next0', '/next0/kind', '/next0/next0', '/next0/next0/kind']);
+  });
+}

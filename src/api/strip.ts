@@ -171,16 +171,18 @@ function router(spec: SpecDoc) {
 function flatten(spec: SpecDoc, given: (Schema | undefined)[]): Schema[] {
   const found = new Set<Schema>();
   const named = spec.components?.schemas ?? spec.definitions ?? {};
-  const add = (schema: Schema | undefined) => {
-    if (!schema || typeof schema !== 'object' || found.has(schema)) return;
+  // A list of what is still to be looked at, and no recursion: a chain of `$ref` can be very long.
+  const waiting = [...given];
+  while (waiting.length) {
+    const schema = waiting.pop();
+    if (!schema || typeof schema !== 'object' || found.has(schema)) continue;
     found.add(schema);
     if (schema.$ref) {
       const name = schema.$ref.slice(schema.$ref.lastIndexOf('/') + 1);
-      if (Object.hasOwn(named, name)) add(named[name]);
+      if (Object.hasOwn(named, name)) waiting.push(named[name]);
     }
-    for (const inner of [...(schema.allOf ?? []), ...(schema.oneOf ?? []), ...(schema.anyOf ?? [])]) add(inner);
-  };
-  given.forEach(add);
+    for (const inner of [...(schema.allOf ?? []), ...(schema.oneOf ?? []), ...(schema.anyOf ?? [])]) waiting.push(inner);
+  }
   return [...found];
 }
 

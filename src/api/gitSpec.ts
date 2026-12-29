@@ -50,8 +50,15 @@ export async function readSpecAt(repo: string, sha: string, file: string): Promi
 
 function contentOf(repo: string, blob: string): unknown {
   try {
-    // YAML reads JSON too. A link gives the path it points to, which is not an object and is so not followed.
-    return parse(git(repo, 'cat-file', 'blob', blob), { merge: true, maxAliasCount: 100, logLevel: 'error' });
+    // A link gives the path it points to, which is not an object and is so not followed.
+    const text = git(repo, 'cat-file', 'blob', blob);
+    try {
+      // The YAML parser reads JSON too, but takes a hundred times as long.
+      return JSON.parse(text);
+    } catch {
+      // Without the check for repeated keys, which takes the square of a map's size. The last one then counts.
+      return parse(text, { merge: true, maxAliasCount: 100, uniqueKeys: false, logLevel: 'error' });
+    }
   } catch (error) {
     const { code, message } = error as NodeJS.ErrnoException;
     if (code === 'ENOBUFS' || error instanceof RangeError || /alias count/i.test(message)) throw new SpecLimit();
