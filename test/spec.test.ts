@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { test } from 'node:test';
+import { loadSpecAt } from '../src/api/gitSpec.ts';
+import { git, tempDir } from './helpers.ts';
+
+function repoWith(files: Record<string, string | object>): { dir: string; sha: string } {
+  const dir = tempDir('chimp-spec');
+  git(dir, 'init', '-q');
+  const sha = commit(dir, files);
+  return { dir, sha };
+}
+
+function commit(dir: string, files: Record<string, string | object>): string {
+  for (const [name, content] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  }
+  git(dir, 'add', '-A');
+  git(dir, '-c', 'user.name=toy', '-c', 'user.email=toy@example.invalid', 'commit', '-qm', 'spec');
+  return git(dir, 'rev-parse', 'HEAD').trim();
+}
+
+const FULL = `
+openapi: 3.0.3
+info: { title: SECRET-TITLE, version: '1', contact: { email: SECRET-contact@corp.example } }
+servers:
+  - url: https://SECRET-host.corp.example/v2
+x-internal: SECRET-extension
+security: [{ SECRET-scheme: [] }]
+tags: [{ name: SECRET-tag }]
+paths:
+  /users/{id}:
+    summary: SECRET-summary
+    parameters:
+      - { name: id, in: path, required: true, description: SECRET-desc, schema: { type: string, format: uuid, example: SECRET-ex, pattern: SECRET-pattern } }
+    post:
+      operationId: SECRET-operation
+      description: SECRET-desc
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [full, short, 'bob@corp.example', '4111111111111111'], default: SECRET-default, x-note: SECRET-x } }
+      requestBody:
+        required: true
+        description: SECRET-desc
+        content:
+          application/json:
+            examples: { one: { value: SECRET-example } }
+            schema:
+              type: object
+              title: SECRET-title
+              required: [role, SECRET-not-a-property]
+              properties:
+                role: { type: string, enum: [admin, member], description: SECRET-desc }
+                kind: { const: person }
+                'who@corp.example': { type: string }
+      responses:
+        '200':
+          description: SECRET-desc
+          headers: { X-SECRET: { schema: { type: string } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+components:
+  schemas:
+    User:
+      type: object
+      example: SECRET-example
+      properties:
+        friend: { $ref: '#/components/schemas/User' }
+        status: { type: string, enum: [active] }
+    Unused: { type: object, description: SECRET-unused }
+  securitySchemes:
+    SECRET-scheme: { type: apiKey, name: SECRET-header, in: header }
+`;
+
+test('a spec keeps its shape and nothing written for a reader', async () => {
+  const { dir, sha } = repoWith({ 'api/openapi.yaml': FULL });
+  const spec = await loadSpecAt(dir, sha, 'api/openapi.yaml');
+  assert.deepEqual(JSON.parse(JSON.stringify(spec)), {
+    openapi: '3.0.3',
+    paths: {
+      '/v2/users/{id}': {
+        post: {
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+            { name: 'view', in: 'query', schema: { type: 'string', enum: ['full', 'short'] } },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['role'],
+                  properties: { role: { type: 'string', enum: ['admin', 'member'] }, kind: { enum: ['person'] } },
+                },
+              },
+            },
+          },
+          responses: { '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/User' } } } } },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        User: {
+          type: 'object',
+          properties: { friend: { $ref: '#/components/schemas/User' }, status: { type: 'string', enum: ['active'] } },
+        },
+      },
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(spec), /SECRET|corp\.example|4111/);
+});
+
+test('local $ref files are read from the same commit, and remote or outside ones are not read', async () => {
+  let asked = 0;
+  const server = http.createServer((_, res) => (asked++, res.end('{"type":"object","properties":{"fetched":{}}}')));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const remote = `http://127.0.0.1:${(server.address() as any).port}/s.json`;
+  const outside = tempDir('chimp-outside');
+  fs.writeFileSync(path.join(outside, 'o.json'), '{"properties":{"outside":{}}}');
+  const schema = (ref: string) => ({ content: { 'application/json': { schema: { $ref: ref } } } });
+  const { dir, sha } = repoWith({
+    'docs/api.json': {
+      openapi: '3.1.0',
+      paths: {
+        '/a': { $ref: './paths/a.yaml' },
+        '/b': {
+          get: {
+            responses: {
+              '200': schema('../schemas/pet.yaml#/Pet'),
+              '201': schema(remote),
+              '202': schema(path.join(outside, 'o.json')),
+              '203': schema(`../../${path.basename(outside)}/o.json`),
+              '204': schema('./missing.yaml'),
+              '205': schema(remote.replace('http:', '')),
+              '206': schema('../schemas/link.yaml'),
+            },
+          },
+        },
+      },
+    },
+    'docs/paths/a.yaml': 'get:\n  responses:\n    "200": { $ref: "../responses.yaml#/Ok" }\n',
+    'docs/responses.yaml': `Ok: ${JSON.stringify(schema('../schemas/pet.yaml#/Pet'))}`,
+    'schemas/pet.yaml': 'Pet:\n  type: object\n  properties:\n    owner: { $ref: "#/Owner" }\nOwner:\n  type: object\n  properties:\n    pet: { $ref: "#/Pet" }\n',
+  });
+  fs.symlinkSync(path.join(outside, 'o.json'), path.join(dir, 'schemas', 'link.yaml'));
+  const linked = commit(dir, {});
+  // Changes after the commit are not seen.
+  fs.writeFileSync(path.join(dir, 'schemas', 'pet.yaml'), 'Pet: { properties: { uncommitted: {} } }\n');
+  const spec: any = await loadSpecAt(dir, linked, 'docs/api.json');
+  server.close();
+  const ref = { content: { 'application/json': { schema: { $ref: '#/components/schemas/Pet' } } } };
+  const plain = JSON.parse(JSON.stringify(spec));
+  assert.deepEqual(plain.paths['/a'].get.responses['200'], ref);
+  const responses = plain.paths['/b'].get.responses;
+  assert.deepEqual(responses['200'], ref);
+  for (const status of ['201', '202', '203', '204', '205', '206']) {
+    assert.deepEqual(responses[status], { content: { 'application/json': { schema: {} } } }, status);
+  }
+  assert.deepEqual(plain.components.schemas, {
+    Pet: { type: 'object', properties: { owner: { $ref: '#/components/schemas/Owner' } } },
+    Owner: { type: 'object', properties: { pet: { $ref: '#/components/schemas/Pet' } } },
+  });
+  assert.equal(asked, 0);
+  assert.notEqual(sha, linked);
+});
+
+test('a Swagger 2 spec keeps its form, with the base path put on the paths', async () => {
+  const { dir, sha } = repoWith({
+    'swagger.json': {
+      swagger: '2.0',
+      host: 'SECRET.corp.example',
+      basePath: '/api',
+      info: { title: 'SECRET' },
+      paths: {
+        '/pets': {
+          post: {
+            parameters: [
+              { name: 'body', in: 'body', schema: { $ref: '#/definitions/Pet' } },
+              { name: 'kind', in: 'query', type: 'string', enum: ['cat'], description: 'SECRET' },
+            ],
+            responses: { '200': { description: 'SECRET', schema: { type: 'array', items: { $ref: '#/definitions/Pet' } } } },
+          },
+        },
+      },
+      definitions: { Pet: { properties: { name: { type: 'string' } } } },
+    },
+  });
+  const spec: any = JSON.parse(JSON.stringify(await loadSpecAt(dir, sha, 'swagger.json')));
+  assert.equal(spec.swagger, '2.0');
+  assert.deepEqual(spec.paths['/api/pets'].post.parameters, [
+    { name: 'body', in: 'body', schema: { $ref: '#/definitions/Pet' } },
+    { name: 'kind', in: 'query', type: 'string', enum: ['cat'] },
+  ]);
+  assert.deepEqual(spec.definitions, { Pet: { properties: { name: { type: 'string' } } } });
+  assert.doesNotMatch(JSON.stringify(spec), /SECRET/);
+});
+
+test('no spec is null: missing file, not a spec, unreadable, bad commit or a path outside the repo', async () => {
+  const { dir, sha } = repoWith({ 'a.json': '{"name":"x"}', 'b.yaml': ': : [', 'ok.json': { openapi: '3.0.0', paths: {} } });
+  for (const file of ['none.yaml', 'a.json', 'b.yaml', '../ok.json', '/etc/passwd', '']) {
+    assert.equal(await loadSpecAt(dir, sha, file), null, file);
+  }
+  assert.equal(await loadSpecAt(dir, '0'.repeat(40), 'ok.json'), null);
+  assert.equal(await loadSpecAt(dir, '--output=x', 'ok.json'), null);
+  assert.ok(await loadSpecAt(dir, sha, 'ok.json'));
+  assert.ok(await loadSpecAt(dir, 'HEAD', './ok.json'));
+});

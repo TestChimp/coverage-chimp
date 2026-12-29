@@ -1,0 +1,256 @@
+/**
+ * What is kept of an OpenAPI or Swagger document: paths, methods, parameters, field names, types, formats, required,
+ * status codes and enums. Everything is copied by name into a new document, so whatever is not asked for stays behind.
+ */
+import path from 'node:path';
+import { looksSensitive, segmentsOf } from './paths.ts';
+
+export type Scalar = string | number | boolean | null;
+
+export interface Schema {
+  $ref?: string;
+  type?: string | string[];
+  format?: string;
+  required?: string[];
+  enum?: Scalar[];
+  properties?: Record<string, Schema>;
+  items?: Schema;
+  additionalProperties?: Schema | boolean;
+  allOf?: Schema[];
+  oneOf?: Schema[];
+  anyOf?: Schema[];
+}
+
+export interface Parameter extends Schema {
+  name: string;
+  in: string;
+  schema?: Schema;
+  /** As written in the spec, `required` of a parameter is a boolean. */
+  required?: any;
+}
+
+interface Body {
+  content?: Record<string, { schema?: Schema }>;
+  /** Swagger 2 */
+  schema?: Schema;
+}
+
+export interface Operation {
+  parameters?: Parameter[];
+  requestBody?: Body & { required?: boolean };
+  responses?: Record<string, Body>;
+}
+
+export interface SpecDoc {
+  openapi?: string;
+  swagger?: string;
+  paths: Record<string, Record<string, Operation>>;
+  components?: { schemas: Record<string, Schema> };
+  definitions?: Record<string, Schema>;
+}
+
+export const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+const PLACES = ['path', 'query', 'header', 'cookie', 'body', 'formData'];
+const TYPES = ['string', 'number', 'integer', 'boolean', 'array', 'object', 'null', 'file'];
+const MAX_DEPTH = 40;
+const MAX_LENGTH = 500;
+
+type Node = Record<string, any>;
+
+const isNode = (value: unknown): value is Node => !!value && typeof value === 'object' && !Array.isArray(value);
+const entries = (value: unknown): [string, any][] => (isNode(value) ? Object.entries(value) : []);
+const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
+const own = (node: Node, key: string) => (Object.hasOwn(node, key) ? node[key] : undefined);
+
+export function safeName(name: unknown): name is string {
+  return typeof name === 'string' && !!name && name.length <= 200 && name !== '__proto__' && !looksSensitive(name);
+}
+
+export function safeValue(value: unknown): value is Scalar {
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value) && !looksSensitive(String(value));
+  return typeof value === 'string' && value.length <= MAX_LENGTH && !looksSensitive(value);
+}
+
+interface At {
+  node: unknown;
+  file: string;
+}
+
+/**
+ * `read` gives the parsed content of a file of the same commit, by its path from the repo root. A `$ref` to anything
+ * else is left empty: nothing is ever fetched.
+ */
+export function buildSpec(rootFile: string, read: (file: string) => unknown): SpecDoc | null {
+  const root = read(rootFile);
+  if (!isNode(root) || !isNode(root.paths)) return null;
+  const version = String(root.openapi ?? root.swagger ?? '');
+  if (!/^\d+(\.\d+){0,2}$/.test(version)) return null;
+  const doc = root;
+  const swagger = root.openapi === undefined;
+  const prefix = swagger ? '#/definitions/' : '#/components/schemas/';
+
+  /** Where a `$ref` points, or nothing when it is not inside the repo. */
+  function target(ref: unknown, file: string): { file: string; pointer: string[]; node: unknown } | undefined {
+    if (typeof ref !== 'string') return undefined;
+    const [location = '', fragment = ''] = ref.split('#', 2);
+    // A scheme, `//host` or a path of this machine.
+    if (/^[a-z][a-z0-9+.-]*:|^[\\/]/i.test(location)) return undefined;
+    let to = file;
+    let pointer: string[];
+    try {
+      if (location) to = path.posix.join(path.posix.dirname(file), decodeURIComponent(location));
+      pointer = fragment
+        .split('/')
+        .slice(1)
+        .map((part) => decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~'));
+    } catch {
+      return undefined;
+    }
+    if (to === '..' || to.startsWith('../')) return undefined;
+    let node: any = to === rootFile ? root : read(to);
+    for (const part of pointer) node = node && typeof node === 'object' ? own(node, part) : undefined;
+    return isNode(node) ? { file: to, pointer, node } : undefined;
+  }
+
+  /** Follows the `$ref`s of anything that is not a schema, which is written out in place. */
+  function follow(node: unknown, file: string): At {
+    const seen = new Set<unknown>();
+    while (isNode(node) && '$ref' in node) {
+      if (seen.has(node)) return { node: undefined, file };
+      seen.add(node);
+      const found = target(node.$ref, file);
+      if (!found) return { node: undefined, file };
+      ({ node, file } = found);
+    }
+    return { node, file };
+  }
+
+  const names = new Map<string, string>();
+  const schemas: Record<string, Schema> = {};
+
+  /** A schema that is pointed at is kept once, so that one that contains itself ends. */
+  function shared(ref: unknown, file: string): Schema {
+    const found = target(ref, file);
+    if (!found) return {};
+    const key = `${found.file}#${JSON.stringify(found.pointer)}`;
+    let name = names.get(key);
+    if (name === undefined) {
+      const wanted = found.pointer.at(-1) ?? path.posix.basename(found.file).replace(/\.\w+$/, '');
+      const base = /^[A-Za-z_][\w.-]{0,80}$/.test(wanted) && safeName(wanted) ? wanted : 'Schema';
+      name = base;
+      for (let i = 2; Object.hasOwn(schemas, name); i++) name = `${base}_${i}`;
+      names.set(key, name);
+      schemas[name] = {};
+      schemas[name] = schema(found.node, found.file, 0);
+    }
+    return { $ref: prefix + name };
+  }
+
+  function schema(node: unknown, file: string, depth: number): Schema {
+    if (!isNode(node) || depth > MAX_DEPTH) return {};
+    const out: Schema = '$ref' in node ? shared(node.$ref, file) : {};
+    const inner = (value: unknown) => schema(value, file, depth + 1);
+    const types = list(node.type).filter((t) => TYPES.includes(t));
+    if (TYPES.includes(node.type)) out.type = node.type;
+    else if (types.length) out.type = types;
+    if (typeof node.format === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,30}$/.test(node.format)) out.format = node.format;
+    const values = (Array.isArray(node.enum) ? node.enum : 'const' in node ? [node.const] : []).filter(safeValue);
+    if (values.length) out.enum = values;
+    if (isNode(node.properties)) {
+      out.properties = {};
+      for (const [name, value] of Object.entries(node.properties)) if (safeName(name)) out.properties[name] = inner(value);
+    }
+    const required = list(node.required).filter((name) => safeName(name) && Object.hasOwn(out.properties ?? {}, name));
+    if (required.length) out.required = required;
+    if (isNode(node.items)) out.items = inner(node.items);
+    if (typeof node.additionalProperties === 'boolean') out.additionalProperties = node.additionalProperties;
+    else if (isNode(node.additionalProperties)) out.additionalProperties = inner(node.additionalProperties);
+    for (const key of ['allOf', 'oneOf', 'anyOf'] as const) if (Array.isArray(node[key])) out[key] = node[key].map(inner);
+    return out;
+  }
+
+  function parameter(given: unknown, from: string): Parameter | undefined {
+    const { node, file } = follow(given, from);
+    if (!isNode(node) || !PLACES.includes(node.in) || !safeName(node.name)) return undefined;
+    // Swagger 2 puts the type and enum on the parameter itself.
+    const { required: _required, properties: _properties, ...inline } = schema(node, file, 0);
+    return {
+      name: node.name,
+      in: node.in,
+      ...(typeof node.required === 'boolean' && { required: node.required }),
+      ...inline,
+      ...(isNode(node.schema) && { schema: schema(node.schema, file, 0) }),
+    };
+  }
+
+  function body(given: unknown, from: string): (Body & { required?: boolean }) | undefined {
+    const { node, file } = follow(given, from);
+    if (!isNode(node)) return undefined;
+    const content: NonNullable<Body['content']> = {};
+    for (const [type, media] of entries(node.content)) {
+      if (!/^[\w.+*-]{1,100}\/[\w.+*-]{1,100}$/.test(type)) continue;
+      content[type] = isNode(media) && isNode(media.schema) ? { schema: schema(media.schema, file, 0) } : {};
+    }
+    return {
+      ...(typeof node.required === 'boolean' && { required: node.required }),
+      ...(isNode(node.content) && { content }),
+      ...(isNode(node.schema) && { schema: schema(node.schema, file, 0) }),
+    };
+  }
+
+  function operation(node: Node, file: string, common: unknown[]): Operation {
+    const parameters = new Map<string, Parameter>();
+    // Those of the operation replace those of its path.
+    for (const [given, from] of [...common.map((p) => [p, file]), ...list(node.parameters).map((p) => [p, file])]) {
+      const found = parameter(given, from as string);
+      if (found) parameters.set(`${found.in}\n${found.name}`, found);
+    }
+    const responses: Record<string, Body> = {};
+    for (const [status, response] of entries(node.responses)) {
+      if (/^([1-5]\d\d|[1-5]XX|default)$/.test(status)) responses[status] = body(response, file) ?? {};
+    }
+    const request = body(node.requestBody, file);
+    return {
+      ...(parameters.size && { parameters: [...parameters.values()] }),
+      ...(request && { requestBody: request }),
+      responses,
+    };
+  }
+
+  /** The path part of where the server is, which paths are relative to. Only used when there is just one. */
+  function basePath(): string {
+    const addresses = swagger ? [doc.basePath] : list(doc.servers).map((s) => s?.url);
+    const bases = new Set(
+      addresses.map((address) => {
+        if (typeof address !== 'string') return '';
+        const rest = address.replace(/^([a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, '');
+        const parts = segmentsOf(rest);
+        return parts.every((part) => /^[\w.~-]{1,100}$/.test(part) && part !== '.' && !looksSensitive(part))
+          ? parts.map((part) => `/${part}`).join('')
+          : '';
+      }),
+    );
+    return bases.size === 1 ? [...bases][0]! : '';
+  }
+
+  const base = basePath();
+  const paths: SpecDoc['paths'] = {};
+  for (const [template, given] of Object.entries(root.paths)) {
+    if (!template.startsWith('/') || /[?#]/.test(template) || template.length > MAX_LENGTH) continue;
+    // A literal part that looks like a value is not the name of anything.
+    if (segmentsOf(template).some((part) => looksSensitive(part.replace(/\{[^{}]*\}/g, '')))) continue;
+    const { node, file } = follow(given, rootFile);
+    if (!isNode(node)) continue;
+    const operations: Record<string, Operation> = {};
+    for (const method of METHODS) {
+      if (isNode(node[method])) operations[method] = operation(node[method], file, list(node.parameters));
+    }
+    paths[base + template] = operations;
+  }
+  return {
+    ...(swagger ? { swagger: version } : { openapi: version }),
+    paths,
+    ...(Object.keys(schemas).length && (swagger ? { definitions: schemas } : { components: { schemas } })),
+  };
+}
