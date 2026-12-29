@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import type { SpecDoc } from '../src/api/spec.ts';
+import { apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
+import { templatePath } from '../src/api/paths.ts';
+import { tempDir } from './helpers.ts';
+
+const PLANTED = {
+  email: 'jane.doe@corp.example',
+  jwt: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r',
+  card: '4111111111111111',
+  uuid: '3f2b8c1e-9a4d-4e6f-b7a2-1c5d8e9f0a3b',
+  name: 'Priyanka',
+  slug: 'priyanka-raman',
+  token: 'sk-live-4f9a0c2e7b1d',
+  hex: '9f86d081884c7d659a2feaa0c55ad015',
+  host: 'secret-host',
+};
+const SECRETS = Object.values(PLANTED);
+const APP = 'http://127.0.0.1:3000';
+const TEST_A = 'c7e1e0c9796922838f3d-a32a3674c72497b9fd55';
+const TEST_B = 'aaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbb';
+
+/** Searches the whole output, in any case and also URL-encoded. */
+function assertNone(output: unknown, secrets = SECRETS): void {
+  const text = JSON.stringify(output);
+  for (const secret of secrets) {
+    for (const form of [secret, encodeURIComponent(secret)]) {
+      assert.ok(!text.toLowerCase().includes(form.toLowerCase()), `${secret} is in ${text}`);
+    }
+  }
+}
+
+const json = (body: unknown) => ({ kind: 'JSON', contentType: 'application/json', jsonBody: JSON.stringify(body) });
+const form = (formFields: object) => ({ kind: 'FORM_URLENCODED', contentType: 'application/x-www-form-urlencoded', formFields });
+const call = (endpoint: string, more: object = {}) => ({
+  endpoint,
+  origin: APP,
+  httpMethod: 'POST',
+  responseCode: 200,
+  interactionType: 'REAL',
+  ...more,
+});
+const upload = (interactions: object[], test = TEST_A): Upload => ({
+  interactions,
+  coverageChimpTestId: test,
+  // What the reporter sends with every upload: none of it may come through.
+  ...({ testLocator: { folderPath: [PLANTED.name], fileName: PLANTED.email, testName: `login ${PLANTED.name}` }, branchName: PLANTED.slug } as object),
+});
+
+/** Every planted secret everywhere a value or a name can be. */
+function nasty() {
+  const everywhere = () => ({
+    ...Object.fromEntries(Object.entries(PLANTED).map(([kind, secret]) => [kind, secret])),
+    ...Object.fromEntries(SECRETS.map((secret) => [secret, secret])),
+    nested: { deeper: [{ [PLANTED.email]: PLANTED.jwt, value: PLANTED.name }, [PLANTED.card]] },
+    list: SECRETS,
+    number: Number(PLANTED.card),
+  });
+  const query = Object.fromEntries(SECRETS.flatMap((s) => [[s, 'x'], [`q_${s.length}`, s]]));
+  return [
+    call(`/users/${PLANTED.slug}/${PLANTED.uuid}/${PLANTED.email}/${PLANTED.card}`, { requestPayload: json(everywhere()), responsePayload: json(everywhere()), queryParams: query }),
+    call(`/api/${encodeURIComponent(PLANTED.email)}/${PLANTED.name}/${PLANTED.jwt}/${PLANTED.token}/${PLANTED.hex}`, { requestPayload: form(everywhere()), responsePayload: json([everywhere()]) }),
+    call('/users', { requestPayload: { kind: 'XML', xmlBody: `<a>${SECRETS.join(' ')}</a>` }, responsePayload: json(SECRETS.join(' ')), queryParams: query }),
+    call('/users', { requestPayload: { kind: 'JSON', jsonBody: `{"cut off": "${PLANTED.email}` }, responsePayload: { kind: 'OMITTED', contentType: PLANTED.name } }),
+    call('/users', { requestPayload: { kind: 'UNKNOWN', textBody: SECRETS.join(' ') }, httpMethod: PLANTED.name }),
+    call('/users', { responseCode: PLANTED.card }),
+    call(`/users?q=${PLANTED.email}#${PLANTED.jwt}`),
+    call(`/users;jsessionid=${PLANTED.hex}`, { interactionType: PLANTED.name, environment: PLANTED.name, testId: PLANTED.email }),
+    call('/users', { origin: `http://${PLANTED.host}.example` }),
+    call(`http://${PLANTED.name}:${PLANTED.token}@127.0.0.1:3000/users/me`, { origin: undefined }),
+  ];
+}
+
+test('with no spec, nothing of a body or a query is kept, and odd parts of a path become {id}', () => {
+  const calls = stripCalls([upload(nasty()), upload(nasty(), PLANTED.name)], null, [APP]);
+  assertNone(calls);
+  for (const c of calls) {
+    assert.deepEqual(
+      [c.requestFields, c.requestEnums, c.queryParams, c.responseFields, c.responseEnums],
+      [[], [], [], [], []],
+    );
+  }
+  assert.deepEqual([...new Set(calls.map((c) => c.path))], ['/api/{id}/{id}/{id}/{id}/{id}', '/users', '/users/me', '/users/{id}/{id}/{id}/{id}', '/{id}']);
+});
+
+test('path parts with no spec', () => {
+  for (const [from, to] of [
+    ['/api/v1/users/42', '/api/v1/users/{id}'],
+    ['/api/orders/3f2b8c1e-9a4d-4e6f-b7a2-1c5d8e9f0a3b/items', '/api/orders/{id}/items'],
+    ['/files/9f86d081884c7d659a2feaa0c55ad015', '/files/{id}'],
+    ['/reset-password/AbCdEf123456', '/reset-password/{id}'],
+    ['/u/alice', '/{id}/{id}'],
+    ['/users/john.smith', '/users/{id}'],
+    ['/users/john%20smith', '/users/{id}'],
+    ['/teams/acme-corp/members/', '/teams/{id}/members'],
+    ['/userProfiles/search_results/data.json', '/userProfiles/search_results/data.json'],
+    ['/categories/statuses/', '/categories/statuses'],
+    ['/', '/'],
+  ]) {
+    assert.equal(templatePath(from!), to, from);
+  }
+});
+
+const object = (properties: object, more: object = {}) => ({ type: 'object', properties, ...more });
+const content = (schema: object) => ({ content: { 'application/json': { schema } } });
+const string = { type: 'string' };
+const choice = (...values: any[]) => ({ enum: values });
+
+const SPEC = {
+  openapi: '3.0.0',
+  paths: {
+    '/users/{id}': {
+      post: {
+        parameters: [
+          { name: 'view', in: 'query', schema: string },
+          { name: 'tags', in: 'query', schema: { type: 'array', items: string } },
+          { name: 'X-Trace', in: 'header', schema: string },
+          { name: 'id', in: 'path', schema: string },
+        ],
+        requestBody: content({ $ref: '#/components/schemas/User' }),
+        responses: {
+          '200': content({ type: 'array', items: { $ref: '#/components/schemas/User' } }),
+          '4XX': content(object({ code: choice('TAKEN') })),
+          default: content(object({ oops: string })),
+        },
+      },
+    },
+    '/users/me': { get: { responses: { '200': content(object({ name: string })) } } },
+    '/users': { post: { requestBody: { content: { 'application/x-www-form-urlencoded': { schema: object({ plan: choice('free', 'pro'), size: choice(1, 2), agree: choice(true), name: string }) } } }, responses: {} } },
+    '/report.csv': { get: { responses: {} } },
+  },
+  components: {
+    schemas: {
+      User: {
+        allOf: [
+          { $ref: '#/components/schemas/Named' },
+          object({
+            role: choice('admin', 'member'),
+            backup: choice('member'),
+            secret: choice('***', 'none'),
+            level: choice(1, 2),
+            friends: { type: 'array', items: { $ref: '#/components/schemas/User' } },
+            tags: { type: 'array', items: choice('red') },
+            labels: { type: 'object', additionalProperties: choice('red') },
+            'a/b~c': string,
+          }),
+        ],
+      },
+      Named: { oneOf: [object({ name: string, kind: choice('person') }), object({ kind: choice('bot') })] },
+      Loop: { allOf: [{ $ref: '#/components/schemas/Loop' }] },
+    },
+  },
+} as unknown as SpecDoc;
+
+test('a value is kept only when it is an enum of that very field, and names only when the spec has them', () => {
+  const user = {
+    name: PLANTED.name,
+    kind: 'person',
+    role: 'admin',
+    // An enum of another field, the wrong case and the wrong type.
+    backup: 'admin',
+    level: '1',
+    secret: '***',
+    friends: [{ role: 'member', name: PLANTED.email, friends: [{ role: PLANTED.card }] }],
+    tags: ['red', PLANTED.name],
+    labels: { [PLANTED.email]: 'red' },
+    'a/b~c': PLANTED.jwt,
+    constructor: PLANTED.name,
+    toString: PLANTED.name,
+    [PLANTED.email]: 'admin',
+  };
+  const [c] = stripCalls(
+    [upload([call(`/users/${PLANTED.slug}`, { requestPayload: json(user), responsePayload: json([user, user]), queryParams: { view: PLANTED.name, 'tags[]': PLANTED.email, 'X-Trace': 'x', id: '1', [PLANTED.token]: '1' } })])],
+    SPEC,
+    [APP],
+  );
+  assertNone(c);
+  assert.equal(c!.path, '/users/{id}');
+  const fields = ['/a~1b~0c', '/backup', '/friends', '/friends/*/friends', '/friends/*/friends/*/role', '/friends/*/name', '/friends/*/role', '/kind', '/labels', '/level', '/name', '/role', '/secret', '/tags'].sort();
+  assert.deepEqual(c!.requestFields, fields);
+  assert.deepEqual(c!.requestEnums, [
+    { pointer: '/friends/*/role', value: 'member' },
+    { pointer: '/kind', value: 'person' },
+    { pointer: '/role', value: 'admin' },
+    { pointer: '/tags/*', value: 'red' },
+  ]);
+  assert.deepEqual(c!.responseFields, fields.map((f) => `/*${f}`));
+  assert.deepEqual(c!.responseEnums, c!.requestEnums.map((e) => ({ ...e, pointer: `/*${e.pointer}` })));
+  assert.deepEqual(c!.queryParams, ['tags', 'view']);
+});
+
+test('the response of a status is the one declared for it, its range or the default', () => {
+  const body = json({ code: 'TAKEN', oops: PLANTED.name });
+  const calls = stripCalls([upload([409, 500].map((responseCode) => call('/users/1', { responseCode, responsePayload: body })))], SPEC, [APP]);
+  assert.deepEqual(calls.map((c) => [c.status, c.responseFields, c.responseEnums]), [
+    [409, ['/code'], [{ pointer: '/code', value: 'TAKEN' }]],
+    [500, ['/oops'], []],
+  ]);
+});
+
+test('form fields and their enums, which arrive as text', () => {
+  const [c] = stripCalls(
+    [upload([call('/users', { requestPayload: form({ plan: 'pro', size: '2', agree: 'true', name: PLANTED.name, [PLANTED.email]: 'pro' }) })])],
+    SPEC,
+    [APP],
+  );
+  assertNone(c);
+  assert.deepEqual(c!.requestFields, ['/agree', '/name', '/plan', '/size']);
+  assert.deepEqual(c!.requestEnums, [
+    { pointer: '/agree', value: true },
+    { pointer: '/plan', value: 'pro' },
+    { pointer: '/size', value: 2 },
+  ]);
+});
+
+test('with a spec, every planted secret is still gone, and a path the spec does not have keeps only its words', () => {
+  const calls = stripCalls([upload(nasty())], SPEC, [APP]);
+  assertNone(calls);
+  assert.deepEqual([...new Set(calls.map((c) => c.path))], ['/users', '/users/{id}', '/users/{value}/{value}/{value}/{value}', '/{value}', '/{value}/{value}/{value}/{value}/{value}/{value}']);
+  // A literal path wins over `{id}`. A method it does not have, as the POST above, is matched by `{id}`.
+  const [me] = stripCalls([upload([call('/users/me', { httpMethod: 'GET', responsePayload: json({ name: PLANTED.name }) })])], SPEC, [APP]);
+  assert.deepEqual([me!.path, me!.responseFields], ['/users/me', ['/name']]);
+});
+
+test('calls of one kind are put together, with the mocked flag and the tests that made them, sorted', () => {
+  const uploads = [
+    upload([call('/users/2'), call('/users/1', { interactionType: 'MOCKED' })], TEST_A),
+    upload([call('/users/3')], TEST_B),
+    upload([call('/users/4'), call('/users/4', { httpMethod: 'get' })], 'not an id'),
+  ];
+  const calls = stripCalls(uploads, null, [APP]);
+  assert.deepEqual(calls.map((c) => [c.method, c.path, c.status, c.mocked, c.count, c.tests]), [
+    ['GET', '/users/{id}', 200, false, 1, []],
+    ['POST', '/users/{id}', 200, false, 3, [TEST_B, TEST_A]],
+    ['POST', '/users/{id}', 200, true, 1, [TEST_A]],
+  ]);
+  assert.equal(JSON.stringify(stripCalls([...uploads].reverse(), null, [APP])), JSON.stringify(calls));
+});
+
+test("other origins and static files are dropped and counted", () => {
+  const get = (endpoint: string, more: object = {}) => call(endpoint, { httpMethod: 'GET', ...more });
+  const of = (type: string) => ({ responsePayload: { kind: 'OMITTED', contentType: type } });
+  const { calls, dropped } = stripCallsCounted(
+    [
+      upload([
+        get('/api/users'),
+        get('/api/users', { origin: 'http://localhost:3000' }),
+        get('/api/users', { origin: 'http://[::1]:3000' }),
+        get('/api/users', { origin: 'http://127.0.0.1:3001' }),
+        get('/api/users', { origin: 'https://127.0.0.1:3000' }),
+        get('/api/users', { origin: 'https://api.stripe.com' }),
+        get('/api/users', { origin: 'http://app.localhost:3000' }),
+        get('/api/users', { origin: undefined }),
+        get('/api/users', { origin: 'null' }),
+        get('/main.js'),
+        get('/assets/logo.SVG'),
+        get('/_next/static/chunks/a'),
+        get('/@fs/home/priyanka/app/x'),
+        get('/node_modules/.vite/deps/x'),
+        get('/', of('text/html; charset=utf-8')),
+        get('/logo', of('image/png')),
+        call('/api/login', of('text/html')),
+        get('/report.csv'),
+        { nonsense: true },
+      ]),
+      { interactions: 'no' as any },
+    ],
+    SPEC,
+    [APP, `http://${PLANTED.host}:9`, 'nonsense'],
+  );
+  assert.deepEqual(dropped, { otherOrigin: 4, unknownOrigin: 2, staticFile: 7, unreadable: 1 });
+  assert.deepEqual(calls.map((c) => [c.method, c.path, c.count]), [['GET', '/report.csv', 1], ['GET', '/{value}/users', 3], ['POST', '/{value}/{value}', 1]]);
+});
+
+test("the app's origins are those check found", () => {
+  const checked = {
+    baseUrls: [{ url: 'http://localhost:3000' }, { url: 'https://staging.example.com' }],
+    webServers: [{ url: 'http://127.0.0.1:8000' }, { url: null }],
+  };
+  assert.deepEqual(appOrigins(checked), ['http://localhost:3000', 'https://staging.example.com', 'http://127.0.0.1:8000']);
+});
+
+test('uploads are read from the raw log, a line at a time', () => {
+  const file = path.join(tempDir(), 'collector.jsonl');
+  const big = 'x'.repeat(3_000_000);
+  const line = (url: string, body: unknown) => `${JSON.stringify({ method: 'POST', url, body })}\n`;
+  fs.writeFileSync(
+    file,
+    line('/api/coverage/batch_open', {}) +
+      line('/api/ingest_api_operation_interactions', { interactions: [{ endpoint: '/é' }], big }) +
+      'not json\n' +
+      line('/api/ingest_api_operation_interactions?x=1', { interactions: [] }),
+  );
+  assert.deepEqual([...apiUploads(file)].map((u) => u.interactions), [[{ endpoint: '/é' }], []]);
+});
