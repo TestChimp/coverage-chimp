@@ -478,7 +478,7 @@ test('Milliways since v1.0.0: 80 functions changed, 52 of them run by E2E', { sk
   });
   const since = changes.startPoints.find((p) => p.id === tag.id)!;
   const changed = [...since.functions.added, ...since.functions.modified, ...since.functions.moved];
-  const run = new Set(results.functions.filter((f) => f.coveredE2e > 0).map((f) => f.id));
+  const run = new Set(results.functions.filter((f) => f.coveredE2e !== 0).map((f) => f.id));
   console.log({
     functions: results.functions.length,
     changed: changed.length,
@@ -551,4 +551,32 @@ test('a changed anonymous function is the only one modified, also beside one tha
   assert.deepEqual(changed.functions, { ...NOTHING, modified: [await changed.idOfCall('src/app.js', 'deux')] });
   const removed = await sinceEdit({ 'src/app.js': use('one') + use('two') }, { 'src/app.js': use('two') });
   assert.deepEqual(removed.functions, { ...NOTHING, deleted: [{ path: 'src/app.js', name: 'app.use()' }] });
+});
+
+test('a function whose body is not what was measured keeps its tests, and its covered lines are unknown', async () => {
+  const repo = simpleRepo();
+  const log = await writeLog(repo, [{ file: 'src/a.js', name: 'used' }, { file: 'src/a.js', name: 'unused' }], {
+    't1-a_attempt_0': ['used', 'unused'],
+  });
+  repo.write('src/a.js', SOURCE.replace("return 'SECRET-BODY';", "return 'other';"));
+  repo.commit(0);
+  const result = await codeResults(log, repo.dir, CONFIG, [measured()]);
+  const unused = byName(result.functions, 'unused');
+  assert.equal(unused.coveredE2e, null);
+  assert.ok(unused.executable > 0);
+  assert.deepEqual(unused.tests, ['t1-a']);
+  assert.ok(byName(result.functions, 'used').coveredE2e! > 0);
+  assert.match(result.notes.join(' '), /1 function/);
+});
+
+test('no function has tests and 0 covered lines', async () => {
+  const repo = simpleRepo();
+  const log = await writeLog(
+    repo,
+    [{ file: 'src/a.js', name: 'used' }, { file: 'src/a.js', name: 'unused', covered: [] }],
+    { 't1-a_attempt_0': ['used', 'unused'] },
+  );
+  const unused = byName((await codeResults(log, repo.dir, CONFIG, [measured()])).functions, 'unused');
+  assert.equal(unused.coveredE2e, null);
+  assert.deepEqual(unused.tests, ['t1-a']);
 });

@@ -28,7 +28,8 @@ export interface CodeFunction {
   startLine: number;
   endLine: number;
   executable: number;
-  coveredE2e: number;
+  /** Null: it ran, but which of its lines is not known. */
+  coveredE2e: number | null;
   unit: number | null;
   tests: string[];
 }
@@ -75,8 +76,9 @@ export async function codeResults(
     return { config: c, component };
   });
 
-  const { lines, tests } = readEvidence(collectorLog, inventory);
+  const { lines, stale, tests } = readEvidence(collectorLog, inventory);
   const functions: CodeFunction[] = [];
+  let unsure = 0;
   for (const { config: own, component } of components) {
     if (component.status !== 'measured') continue;
     const scanned = files.filter((f) => f.componentName === own.name);
@@ -90,6 +92,10 @@ export async function codeResults(
     for (const { file, unit } of units) {
       const ran = lines.get(unit.functionId);
       const executable = ran?.executable ?? bodyLines(unit);
+      const ranBy = [...(tests.get(unit.functionId) ?? [])].sort(byText);
+      // Run by a test, or as other code than what is committed: 0 would say that it did not run.
+      const covered = ran?.covered.size || (ranBy.length || stale.has(unit.functionId) ? null : 0);
+      if (covered === null) unsure++;
       functions.push({
         id: unit.functionId,
         component: component.name,
@@ -99,12 +105,13 @@ export async function codeResults(
         startLine: unit.startLine,
         endLine: unit.endLine,
         executable: executable.size,
-        coveredE2e: ran?.covered.size ?? 0,
+        coveredE2e: covered,
         unit: unitLines(unitCoverage?.get(file.path), unit, executable),
-        tests: [...(tests.get(unit.functionId) ?? [])].sort(byText),
+        tests: ranBy,
       });
     }
   }
+  if (unsure) notes.push(`Which lines ran is not known for ${unsure} function${unsure === 1 ? '' : 's'} that did run.`);
   functions.sort(
     (a, b) => byText(a.component, b.component) || byText(a.path, b.path) || a.startLine - b.startLine || byText(a.id, b.id),
   );
@@ -153,11 +160,17 @@ function readEvidence(log: string, inventory: Map<string, ScannedFile>) {
     for (const unit of file.units) known.set(unit.functionId, { unit, component: file.componentName });
   }
   const lines = new Map<string, Lines>();
+  /** Functions that ran with another body than the committed one. */
+  const stale = new Set<string>();
   for (const body of logBodies<{ evidence?: FunctionEvidence[] }>(log, '/ingest_code_function_evidence')) {
     for (const e of body.evidence ?? []) {
       const at = known.get(e.functionId);
-      // Of other code than what is committed.
-      if (!at || at.unit.bodyHash !== e.bodyHash || at.component !== e.componentName) continue;
+      if (!at || at.component !== e.componentName) continue;
+      if (at.unit.bodyHash !== e.bodyHash) {
+        // Its line numbers are those of other code.
+        if (e.coveredRelLines.length) stale.add(e.functionId);
+        continue;
+      }
       let ran = lines.get(e.functionId);
       if (!ran) lines.set(e.functionId, (ran = { executable: new Set(), covered: new Set() }));
       for (const line of e.executableRelLines) ran.executable.add(line);
@@ -181,7 +194,7 @@ function readEvidence(log: string, inventory: Map<string, ScannedFile>) {
       }
     }
   }
-  return { lines, tests };
+  return { lines, stale, tests };
 }
 
 /** The lines of a function that no coverage tool saw: its body, or all of it when that is one line. */
