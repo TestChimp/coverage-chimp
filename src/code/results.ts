@@ -17,6 +17,8 @@ export interface Component {
   status: CollectorResult['status'];
   /** Why it is not measured or, for a measured one, what its numbers do not include. */
   reason?: string;
+  /** Added by the bundle: what the numbers of this component leave out. */
+  notes?: string[];
 }
 
 export interface CodeFunction {

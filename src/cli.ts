@@ -1,21 +1,63 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { buildBundle, type Built, type RawTest } from './bundle/build.js';
+import { counts, summary } from './bundle/summary.js';
+import { serialize } from './bundle/validate.js';
+import { appOrigins } from './api/strip.js';
 import { check } from './check/index.js';
 import { describe } from './check/print.js';
 import { edge } from './check/redact.js';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
-import { defaultRunsDir } from './run/runDir.js';
+import { defaultRunsDir, removeOldRuns } from './run/runDir.js';
+import { deleteReport, findRun, upload } from './upload.js';
 
 const USAGE = `Usage: coverage-chimp check --tests <folder with the Playwright config> [--json] [-- <playwright args>]
        coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]
+       coverage-chimp upload [<run folder>] [--yes] [--json]
+       coverage-chimp delete <report id> [--json]
 check looks over the project without starting servers or running tests. run measures one run of the suite.
+upload sends the report of a run, the latest one if none is named, after you say yes. delete removes it again.
   --allow-remote                         go ahead although the tests run against another machine
   --inspect <app port>:<inspector port>  only if check cannot work out a server's port (repeat for more servers)
   --python <path>                        the Python that has coverage.py
   --next-browser-maps                    browser source maps for a "next build" inside the run`;
+
+/** `upload` and `delete`, which need no project. */
+async function share(argv: string[]): Promise<number> {
+  const json = argv.includes('--json');
+  // Not through `edge`, which would cut the links short. Everything shown is ours or was checked.
+  const say = (text: string) => void (json ? process.stderr : process.stdout).write(text);
+  try {
+    let parsed;
+    try {
+      parsed = parseArgs({ args: argv, allowPositionals: true, options: { yes: { type: 'boolean' }, json: { type: 'boolean' } } });
+    } catch (error) {
+      throw new CliError(`${(error as Error).message}\n${USAGE}`, 2);
+    }
+    const [name, target, ...rest] = parsed.positionals;
+    if (rest.length || (name === 'delete' && !target)) throw new CliError(USAGE, 2);
+    if (name === 'delete') {
+      await deleteReport(target!, say);
+      say('The report is deleted.\n');
+      if (json) process.stdout.write(`${JSON.stringify({ ok: true, id: target })}\n`);
+    } else {
+      const uploaded = await upload(findRun(target), { yes: !!parsed.values.yes, say });
+      say(`\nReport:  ${uploaded.report}\nDelete:  ${uploaded.delete}\n`);
+      if (json) process.stdout.write(`${JSON.stringify({ ok: true, ...uploaded })}\n`);
+    }
+    return 0;
+  } catch (error) {
+    const known = error instanceof CliError;
+    const message = known ? error.message : `It did not work: ${(error as Error).message.slice(0, 500)}`;
+    if (json) process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+    process.stderr.write(`${message}\n`);
+    return known ? error.exitCode : 1;
+  }
+}
 
 interface Command {
   name: 'check' | 'run';
@@ -77,6 +119,11 @@ function defaultRunDir(): string {
   return path.join(defaultRunsDir(), `${time}-${randomBytes(3).toString('hex')}`);
 }
 
+/** Ours, from the package.json next to the built CLI. */
+function version(): string {
+  return (JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+}
+
 /** Why a run has nothing to report, if so. */
 function failure(result: RunResult): string | undefined {
   if (result.interrupted) return 'The run was interrupted.';
@@ -111,6 +158,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
+  if (argv[0] === 'upload' || argv[0] === 'delete') return share(argv);
   try {
     if (process.platform === 'win32') throw new CliError('Windows is not supported yet.', 1);
     const command = parse(argv);
@@ -146,8 +194,37 @@ async function main(argv: string[]): Promise<number> {
     }
     const workedOut = new Set(inspectors.filter((i) => i.from !== '--inspect').map((i) => i.inspectorPort));
     const noPort = new Map(checked.inspectUnresolved.flatMap((u) => (u.inspectorPort ? [[u.inspectorPort, u.reason]] : [])));
-    const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json });
-    const error = failure(result);
+    removeOldRuns();
+    let built: Built | undefined;
+    const bundleFile = path.join(path.resolve(command.runDir), 'bundle.json');
+    // A bundle of an earlier run in this folder must not be taken for this one's.
+    fs.rmSync(bundleFile, { force: true });
+    let notMeasured: string | undefined;
+    const consume = async (result: RunResult) => {
+      if (failure(result)) return;
+      const tests = JSON.parse(fs.readFileSync(path.join(path.resolve(command.runDir), 'tests.json'), 'utf8')) as RawTest[];
+      const found = await buildBundle({
+        repo: checked.repoRoot,
+        collectorLog: result.collectorLog,
+        tests,
+        collectors: result.collectors,
+        apiCapture: result.apiCapture,
+        origins: appOrigins(checked),
+        blindSpots: checked.blindSpots,
+        cliVersion: version(),
+        createdAt: new Date().toISOString(),
+      });
+      const { components, api } = found.bundle;
+      if (!components.some((c) => c.status === 'measured') && !api.calls.length) {
+        const reasons = [...components.map((c) => `${c.name}: ${c.reason}`), api.reason ?? 'No API call was captured.'];
+        notMeasured = `Nothing was measured, so there is no report. ${reasons.join(' ')}`;
+        return;
+      }
+      fs.writeFileSync(bundleFile, serialize(found.bundle), { mode: 0o600 });
+      built = found;
+    };
+    const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json, consume });
+    const error = failure(result) ?? notMeasured;
     out.value({ runDir: path.resolve(command.runDir), batchId: result.batchId, collectorLog: result.collectorLog });
     report({
       ok: !error,
@@ -159,6 +236,7 @@ async function main(argv: string[]): Promise<number> {
       wrapped: result.wrapped,
       collectors: result.collectors,
       apiCapture: result.apiCapture,
+      ...(built && !error && { bundle: bundleFile, summary: counts(built) }),
       warnings: checked.urlWarnings,
       inspectors,
       // The log is gone by now unless it was asked for.
@@ -170,6 +248,11 @@ async function main(argv: string[]): Promise<number> {
     }
     if (result.apiCapture.status !== 'measured') say(`\nAPI calls were not measured. ${result.apiCapture.reason}\n`);
     say(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
+    if (built && !error && !result.interrupted) {
+      const argument = path.resolve(command.runDir);
+      const text = out.text(summary(built, bundleFile, /\s/.test(argument) ? `"${argument}"` : argument));
+      (command.json ? process.stderr : process.stdout).write(text);
+    }
     if (result.interrupted) return 130;
     return error ? 1 : 0;
   } catch (error) {

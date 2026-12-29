@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Coverage Chimp bundle, version 1",
+  "description": "Limits: 10 MB gzipped, 100 MB plain, 50,000 functions, 5,000 operations, 30 spec versions, 500 characters for any string except spec documents.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "cliVersion", "createdAt", "projectName", "commit", "partial", "tests", "components", "code", "api", "startPoints", "defaultStartPoint"],
+  "properties": {
+    "version": { "const": 1 },
+    "cliVersion": { "$ref": "#/$defs/text" },
+    "createdAt": { "$ref": "#/$defs/text" },
+    "projectName": { "$ref": "#/$defs/text" },
+    "commit": {
+      "type": "object", "additionalProperties": false, "required": ["sha", "date"],
+      "properties": { "sha": { "$ref": "#/$defs/text" }, "date": { "$ref": "#/$defs/text" }, "tag": { "$ref": "#/$defs/text" } }
+    },
+    "partial": {
+      "type": ["object", "null"], "additionalProperties": false, "required": ["reason", "testsRun", "testsTotal"],
+      "properties": { "reason": { "$ref": "#/$defs/text" }, "testsRun": { "$ref": "#/$defs/count" }, "testsTotal": { "$ref": "#/$defs/count" } }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "file", "title", "status"],
+        "properties": {
+          "id": { "$ref": "#/$defs/text" }, "file": { "$ref": "#/$defs/text" }, "title": { "$ref": "#/$defs/text" },
+          "status": { "enum": ["passed", "failed", "flaky", "skipped"] }, "blindSpot": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["name", "language", "status"],
+        "properties": {
+          "name": { "$ref": "#/$defs/text" }, "language": { "$ref": "#/$defs/text" }, "status": { "$ref": "#/$defs/status" },
+          "reason": { "$ref": "#/$defs/text" }, "notes": { "$ref": "#/$defs/texts" }
+        }
+      }
+    },
+    "code": {
+      "type": "object", "additionalProperties": false, "required": ["functions"],
+      "properties": {
+        "functions": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "component", "path", "name", "signature", "startLine", "endLine", "executable", "coveredE2e", "unit", "tests"],
+            "properties": {
+              "id": { "$ref": "#/$defs/text" }, "component": { "$ref": "#/$defs/text" }, "path": { "$ref": "#/$defs/text" },
+              "name": { "$ref": "#/$defs/text" }, "signature": { "$ref": "#/$defs/text" },
+              "startLine": { "$ref": "#/$defs/count" }, "endLine": { "$ref": "#/$defs/count" }, "executable": { "$ref": "#/$defs/count" },
+              "coveredE2e": { "type": ["integer", "null"], "minimum": 0 },
+              "unit": { "type": ["integer", "null"], "minimum": 0 },
+              "tests": { "$ref": "#/$defs/texts" }
+            }
+          }
+        }
+      }
+    },
+    "api": {
+      "type": "object", "additionalProperties": false, "required": ["status", "hasSpec", "specs", "currentSpec", "calls"],
+      "properties": {
+        "status": { "$ref": "#/$defs/status" },
+        "reason": { "$ref": "#/$defs/text" },
+        "hasSpec": { "type": "boolean" },
+        "specs": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": false, "required": ["id", "doc"], "properties": { "id": { "$ref": "#/$defs/text" }, "doc": { "type": "object" } } }
+        },
+        "currentSpec": { "$ref": "#/$defs/specRefs" },
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["method", "path", "status", "mocked", "tests", "count", "requestFields", "requestEnums", "queryParams", "responseFields", "responseEnums"],
+            "properties": {
+              "method": { "$ref": "#/$defs/text" }, "path": { "$ref": "#/$defs/text" }, "status": { "$ref": "#/$defs/count" },
+              "mocked": { "type": "boolean" }, "tests": { "$ref": "#/$defs/texts" }, "count": { "$ref": "#/$defs/count" },
+              "requestFields": { "$ref": "#/$defs/texts" }, "requestEnums": { "$ref": "#/$defs/enums" },
+              "queryParams": { "$ref": "#/$defs/texts" }, "responseFields": { "$ref": "#/$defs/texts" },
+              "responseEnums": { "$ref": "#/$defs/enums" }
+            }
+          }
+        }
+      }
+    },
+    "startPoints": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "kind", "label", "sha", "date", "functions", "specs"],
+        "properties": {
+          "id": { "$ref": "#/$defs/text" }, "kind": { "enum": ["tag", "branch", "date", "commit"] },
+          "label": { "$ref": "#/$defs/text" }, "sha": { "$ref": "#/$defs/text" }, "date": { "$ref": "#/$defs/text" },
+          "functions": {
+            "type": "object", "additionalProperties": false, "required": ["added", "modified", "moved", "deleted"],
+            "properties": {
+              "added": { "$ref": "#/$defs/texts" }, "modified": { "$ref": "#/$defs/texts" }, "moved": { "$ref": "#/$defs/texts" },
+              "deleted": {
+                "type": "array",
+                "items": { "type": "object", "additionalProperties": false, "required": ["path", "name"], "properties": { "path": { "$ref": "#/$defs/text" }, "name": { "$ref": "#/$defs/text" } } }
+              }
+            }
+          },
+          "specs": { "anyOf": [{ "$ref": "#/$defs/specRefs" }, { "type": "null" }] },
+          "specNote": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "defaultStartPoint": { "type": ["string", "null"], "maxLength": 500 }
+  },
+  "$defs": {
+    "text": { "type": "string", "maxLength": 500 },
+    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "count": { "type": "integer", "minimum": 0 },
+    "status": { "enum": ["measured", "not_measured", "not_supported"] },
+    "specRefs": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": false, "required": ["service", "specId"], "properties": { "service": { "$ref": "#/$defs/text" }, "specId": { "$ref": "#/$defs/text" } } }
+    },
+    "enums": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["pointer", "value"],
+        "properties": { "pointer": { "$ref": "#/$defs/text" }, "value": { "type": ["string", "number", "boolean", "null"], "maxLength": 500 } }
+      }
+    }
+  }
+}

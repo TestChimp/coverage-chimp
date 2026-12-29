@@ -27,7 +27,7 @@ export interface CheckOptions {
   playwrightArgs?: string[];
   allowRemote?: boolean;
   python?: string;
-  /** Only what decides whether and how `run` goes ahead. Of the test code only its addresses are read. */
+  /** Only what `run` needs: Python and Java are not looked into. */
   forRun?: boolean;
 }
 
@@ -221,16 +221,14 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
   }
   warnings.push(...addresses.warnings);
 
-  const code = options.forRun
-    ? undefined
-    : await readTestCode(suite, relative, new Set((listed.globalSetup ?? []).map((f) => fs.realpathSync(f))));
-  if (code?.cut) warnings.push('There are too many files in the test folders, and not all were read.');
-  if (code?.mocking?.mostTestFilesMock) {
+  const code = await readTestCode(suite, relative, new Set((listed.globalSetup ?? []).map((f) => fs.realpathSync(f))));
+  if (code.cut) warnings.push('There are too many files in the test folders, and not all were read.');
+  if (code.mocking.mostTestFilesMock) {
     warnings.push(
       'Most test files mock the API. Mocked requests never reach your server, so server coverage will be low for ' +
         'much of what these tests do.',
     );
-  } else if (code?.mocking && mocksThroughHelpers(code.mocking)) {
+  } else if (mocksThroughHelpers(code.mocking)) {
     warnings.push(
       'Most test files mock the API or import a helper that does. Mocked requests never reach your server, so server ' +
         'coverage may be low for much of what these tests do.',
@@ -275,11 +273,11 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
       uncommittedSourceFiles: state.uncommitted.slice(0, SHOWN),
       uncommittedTotal: state.uncommitted.length,
     },
-    blindSpots: code?.blindSpots.slice(0, SHOWN) ?? [],
-    blindSpotsTotal: code?.blindSpots.length ?? 0,
+    blindSpots: code.blindSpots.slice(0, SHOWN),
+    blindSpotsTotal: code.blindSpots.length,
     blindSpotsNote: BLIND_SPOTS_NOTE,
-    mocksBackend: code?.mocks ?? [],
-    mocking: code?.mocking ?? null,
+    mocksBackend: code.mocks,
+    mocking: code.mocking,
     python: python ?? null,
     java: java ?? null,
   };

@@ -2,17 +2,43 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CliError } from '../errors.js';
+import { CliError } from '../errors.ts';
 
 /** Present in every folder we made, so we never take over one that someone else uses. */
 const MARKER = '.coverage-chimp-run';
 
 /** Everything holding values from the run: what the tests sent us and what the TestChimp packages left behind. */
 // `test-results` is where we point Playwright's output: its traces and error files can hold bodies, tokens and source.
-const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results', 'python', 'tmp'];
+const RAW = ['collector.jsonl', 'coverage', 'cache', 'tools', 'home', 'batch-id', 'test-results', 'python', 'tmp', 'tests.json'];
 
 export function defaultRunsDir(): string {
   return path.join(os.homedir(), '.coverage-chimp', 'runs');
+}
+
+/** Present in the folder of an uploaded run: the delete token. */
+export const UPLOAD_FILE = 'upload.json';
+
+const DAY = 24 * 3600 * 1000;
+/** A report expires after 30 days, and its delete token is of no use after that. */
+const UPLOAD_DAYS = 31;
+
+export function removeOldRuns(runs = defaultRunsDir(), now = Date.now()): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(runs);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const dir = path.join(runs, name);
+    try {
+      if (!fs.existsSync(path.join(dir, MARKER))) continue;
+      const days = fs.existsSync(path.join(dir, UPLOAD_FILE)) ? UPLOAD_DAYS : 1;
+      if (now - fs.statSync(dir).mtimeMs > days * DAY) fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Another run may be deleting it too.
+    }
+  }
 }
 
 /** The path with symlinks resolved, for a path that may not exist yet. */

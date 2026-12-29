@@ -224,6 +224,7 @@ export async function runSuite(options: RunOptions): Promise<RunResult> {
       collectorLog,
     };
     await options.consume?.(result);
+    result.interrupted = !!interrupted;
     return result;
   } finally {
     try {

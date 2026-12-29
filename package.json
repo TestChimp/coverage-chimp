@@ -2,12 +2,14 @@
   "name": "coverage-chimp",
   "version": "0.1.0",
   "description": "Run your existing Playwright suite and get a coverage report, without changing your repo.",
+  "repository": "https://github.com/TestChimp/coverage-chimp",
   "type": "module",
   "bin": {
     "coverage-chimp": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "schema"
   ],
   "engines": {
     "node": ">=20.9.0"
