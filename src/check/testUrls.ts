@@ -4,7 +4,7 @@
  * such as a login, so it is only said.
  */
 import type { Node } from 'web-tree-sitter';
-import { redact } from './redact.js';
+import { addressOnly, redact } from './redact.js';
 import type { Call } from './syntax.js';
 import { isLocalHost, parseAddress } from './urls.js';
 
@@ -67,7 +67,7 @@ function useFinding({ value, line }: { value: Node | null; line: number }): UrlF
   if (!literal?.whole) return { kind: 'base-url-unknown', line };
   return !literal.text || literal.text.startsWith('/') || isLocal(literal.text)
     ? undefined
-    : { kind: 'base-url', url: redact(literal.text), line };
+    : { kind: 'base-url', url: addressOnly(literal.text), line };
 }
 
 const isLocal = (address: string) => {

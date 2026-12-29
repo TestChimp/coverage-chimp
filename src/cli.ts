@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { check } from './check/index.js';
 import { describe } from './check/print.js';
+import { redact } from './check/redact.js';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
 import { defaultRunsDir } from './run/runDir.js';
@@ -166,7 +167,7 @@ async function main(argv: string[]): Promise<number> {
     return error ? 1 : 0;
   } catch (error) {
     const known = error instanceof CliError;
-    const message = known ? error.message : `Could not run: ${(error as Error).message}`;
+    const message = known ? error.message : `Could not run: ${redact((error as Error).message, 2000)}`;
     report({ ok: false, error: message });
     process.stderr.write(`${message}\n`);
     return known ? error.exitCode : 1;

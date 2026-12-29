@@ -17,7 +17,7 @@ import { checkJava, type JavaCheck } from './java.js';
 import { listTests, type Listed } from './list.js';
 import { MAY_HAVE_MOCKS, mockOf, type Mock } from './mocks.js';
 import { checkPython, COVERAGE_WITH_START_HOOK, type PythonCheck } from './python.js';
-import { redact } from './redact.js';
+import { addressOnly, commandSummary, redact } from './redact.js';
 import { eachCall } from './syntax.js';
 import { readSuite, type Suite } from './testFiles.js';
 import { MAY_HAVE_URLS, urlFinder } from './testUrls.js';
@@ -53,6 +53,7 @@ export interface CheckResult {
   retries: number | null;
   workers: number | null;
   webServers: {
+    /** The program and its script, never the whole command. */
     command: string;
     url: string | null;
     port: number | null;
@@ -61,7 +62,7 @@ export interface CheckResult {
     /** Something already listens on its port. */
     running: boolean;
   }[];
-  /** From the config, and with a file and line those that `test.use` sets to another machine. */
+  /** Addresses are scheme, host and port only. From the config, and with a file and line those that `test.use` sets to another machine. */
   baseUrls: { url: string; local: boolean; file?: string; line?: number }[];
   remoteBaseUrl: boolean;
   /** Hosts other than this machine that the tests name in `goto` and request calls. */
@@ -167,8 +168,8 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
     const running = s.port !== undefined && (await listening(s.port));
     if (running) warnings.push(await runningWarning(s.port!, s.reuseExistingServer, plan, config));
     webServers.push({
-      command: redact(s.command),
-      url: s.url ? redact(s.url) : null,
+      command: commandSummary(s.command),
+      url: s.url ? addressOnly(s.url) : null,
       port: s.port ?? null,
       cwd: path.relative(repoRoot, s.cwd) || '.',
       reuseExistingServer: s.reuseExistingServer,
@@ -204,7 +205,7 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
   const suite = readSuite(repoRoot, testDirs.length ? testDirs : [dir], configDir, listed.files ?? []);
   const addresses = await readAddresses(suite, relative);
   const baseUrls: CheckResult['baseUrls'] = [
-    ...[...urls].sort().map((url) => ({ url: redact(url), local: isLocalAddress(url) })),
+    ...[...urls].sort().map((url) => ({ url: addressOnly(url), local: isLocalAddress(url) })),
     ...addresses.baseUrls,
   ];
   const remote = baseUrls.filter((u) => !u.local);

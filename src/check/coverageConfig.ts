@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CodeCoverageConfig } from '@testchimp/code-coverage';
-import { redact } from './redact.js';
+import { addressOnly, redact } from './redact.js';
 import { isLocalAddress } from './urls.js';
 
 export const CONFIG_FILE = '.testchimp/coverage.json';
@@ -71,7 +71,7 @@ function remoteValues(config: CodeCoverageConfig): string[] {
       ];
       return found
         .filter(([, address]) => address !== undefined && !isLocalAddress(address))
-        .map(([what, address]) => redact(`${component.name} has the ${what} "${address}"`));
+        .map(([what, address]) => redact(`${component.name} has the ${what} "`) + `${addressOnly(address!)}"`);
     }),
   );
 }

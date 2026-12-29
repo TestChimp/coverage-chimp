@@ -53,7 +53,7 @@ for (const version of ['latest', 'v140'] as Version[]) {
     assert.equal(r.retries, 2);
     assert.equal(r.workers, 3);
     assert.equal(r.webServers.length, 1);
-    assert.match(r.webServers[0].command, /exec node server\/index\.cjs$/);
+    assert.equal(r.webServers[0].command, 'node server/index.cjs');
     assert.equal(r.webServers[0].port, Number(toy.env.APP_PORT));
     assert.equal(r.webServers[0].running, false);
     assert.equal(r.remoteBaseUrl, false);
@@ -87,7 +87,7 @@ test('secrets in a start command, a URL or a mock pattern are not printed', asyn
   for (const secret of ['hunter2pw', 'qsecret1', 'pgpass99', 'abc123def', 'tok-999888', 'zzsecret']) {
     assert.ok(!all.includes(secret), secret);
   }
-  assert.match(result.json.webServers[0].command, /PORT=1 node s\.js/);
+  assert.equal(result.json.webServers[0].command, 'node s.js');
 });
 
 test('an invalid coverage.json is named with the wrong value, and run stops on it', async () => {
@@ -241,7 +241,7 @@ test('mocked requests are listed, and said plainly when most test files mock the
     [
       ['har', '**/api/**', false, ['tests/b.spec.js']],
       ['route', '**/api/users', false, ['tests/a.spec.js']],
-      ['route', 'https://www.google-analytics.com/**', true, ['tests/c.spec.js']],
+      ['route', 'https://www.google-analytics.com', true, ['tests/c.spec.js']],
     ],
   );
   assert.deepEqual(json.mocking, { testFiles: 3, testFilesMocking: 2, testFilesImportingMocks: 0, mostTestFilesMock: true });
@@ -608,4 +608,28 @@ test('while the tests are only being listed, nothing of the project can be start
   write(toy, 'playwright.config.js', "module.exports = { testDir: 'tests', testMatch: 'ran.spec.js' };\n");
   assert.notEqual(await playwright(), 0);
   assert.deepEqual(fs.readdirSync(toy.out), [], 'a test was run');
+});
+
+test('headers, tokens and passwords in start commands and addresses are never printed', async () => {
+  const toy = await makeToy('toy-webserver');
+  const commands = [
+    'curl -H "X-Api-Key: abc123secret"',
+    `curl --data '{"token":"tok-plain-9"}'`,
+    'mysql -pHunter2',
+    'curl https://hooks.slack.com/services/T00/B00/s3cretpath',
+  ];
+  const servers = commands.map((command, i) => ({ command, url: `http://127.0.0.1:${i + 1}/health/s3cretpath` }));
+  write(
+    toy,
+    'playwright.config.js',
+    `module.exports = { testDir: 'tests', use: { baseURL: 'http://localhost:9/s3cretpath' }, webServer: ${JSON.stringify(servers)} };\n`,
+  );
+  commit(toy);
+  for (const extra of [['--json'], []]) {
+    const result = await chimp(['check', '--tests', toy.dir, ...extra], toy.env);
+    for (const secret of ['abc123secret', 'tok-plain-9', 'Hunter2', 's3cretpath']) {
+      assert.ok(!(result.stdout + result.stderr).includes(secret), secret);
+    }
+    assert.match(result.stdout, /mysql/);
+  }
 });

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CodeCoverageConfig } from '@testchimp/code-coverage';
 import { parseEndpoint } from '../run/collectors.js';
-import { redact } from './redact.js';
+import { addressOnly, redact } from './redact.js';
 
 export interface Server {
   command: string;
@@ -125,16 +125,16 @@ export function planInspectors(
     const pass = `pass --inspect <app port>:${inspectorPort} to run`;
     const reason =
       inspectorPort === undefined
-        ? `Coverage Chimp can only measure an inspector on this machine, not ${redact(endpoint)}.`
+        ? `Coverage Chimp can only measure an inspector on this machine, not ${addressOnly(endpoint)}.`
         : usable.length
-          ? `It is not clear which server runs ${name} (inspector ${redact(endpoint)}). The webServer entries listen on ` +
+          ? `It is not clear which server runs ${name} (inspector ${addressOnly(endpoint)}). The webServer entries listen on ` +
             `${listening.join(', ')}; ${pass}.`
           : servers.length
-            ? `No webServer entry in the Playwright config starts a Node server for ${name} (inspector ${redact(endpoint)}). ` +
+            ? `No webServer entry in the Playwright config starts a Node server for ${name} (inspector ${addressOnly(endpoint)}). ` +
               `Start it yourself with node --inspect=127.0.0.1:${inspectorPort} and ${pass}.`
             : `The config has no webServer, so the port of ${name} is not known. Start it with ` +
               `--inspect=127.0.0.1:${inspectorPort} and ${pass}.`;
-    plan.unresolved.push({ component: name, endpoint: redact(endpoint), inspectorPort, reason });
+    plan.unresolved.push({ component: name, endpoint: addressOnly(endpoint), inspectorPort, reason });
   });
   return plan;
 }
