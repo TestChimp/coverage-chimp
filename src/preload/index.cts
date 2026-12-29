@@ -171,7 +171,10 @@ function keepPreloadInWorkers(): void {
   childProcess.fork = function (this: unknown, ...args: any[]) {
     const at = Array.isArray(args[1]) ? 2 : 1;
     const options = args[at];
-    if (options?.env && /[\\/]playwright[\\/]lib[\\/]/.test(String(args[0])) && !options.env.NODE_OPTIONS?.includes(own)) {
+    const ofPlaywright = /[\\/]playwright[\\/]lib[\\/]/.test(String(args[0]));
+    // A worker is what runs tests, and none may while they are only being listed.
+    if (ofPlaywright && process.env[env.LIST_VARIABLE]) throw new Error('Coverage Chimp is only listing the tests.');
+    if (options?.env && ofPlaywright && !options.env.NODE_OPTIONS?.includes(own)) {
       args[at] = { ...options, execArgv: [...(options.execArgv ?? process.execArgv), '--require', __filename] };
     }
     return fork.apply(this, args as Parameters<typeof fork>);

@@ -6,6 +6,9 @@
 /** Our TestChimp settings, for the preload to put back wherever the project replaced them. */
 export const SETTINGS_VARIABLE = 'COVERAGE_CHIMP_SETTINGS';
 
+/** The file the list reporter writes to. While it is set, the preload starts no server and no worker. */
+export const LIST_VARIABLE = 'COVERAGE_CHIMP_LIST_FILE';
+
 /** Where the preload tells the collector that Playwright started a server. */
 export const SERVER_ROUTE = '/coverage-chimp/server';
 
@@ -85,6 +88,8 @@ export function childEnv(run: ChildRun, inherited: NodeJS.ProcessEnv = process.e
   };
   const env: NodeJS.ProcessEnv = { ...inherited };
   delete env.TESTCHIMP_CODE_COVERAGE_ACTIVE;
+  // Set only for `check`'s listing of the tests, where it stops the preload from letting anything start.
+  delete env[LIST_VARIABLE];
   applySettings(env, settings);
   env[SETTINGS_VARIABLE] = JSON.stringify(settings);
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
 import { startCollector } from '../run/collector.js';
-import { childEnv } from '../run/env.js';
+import { childEnv, LIST_VARIABLE } from '../run/env.js';
 import type { Playwright } from '../run/playwright.js';
 import { kill } from '../run/processes.js';
 import { defaultRunsDir, prepareRunDir } from '../run/runDir.js';
@@ -48,12 +48,11 @@ export async function listTests(testsDir: string, playwright: Playwright, playwr
       preload: beside('preload.cjs'),
     });
     const listFile = path.join(scratch, 'list.json');
-    env.COVERAGE_CHIMP_LIST_FILE = listFile;
+    env[LIST_VARIABLE] = listFile;
     env.PW_TEST_REPORTER = beside('listReporter.cjs');
-    // These would open a window or a debugger.
-    const args = playwrightArgs.filter((a) => !/^--(ui|debug)/.test(a));
-    // The last of each option wins. The project's reporters are replaced, so that none of them reports a list.
-    args.push('--list', '--reporter=null', `--output=${path.join(scratch, 'test-results')}`);
+    // Ours come first: after a `--`, or behind an option that wants a value, `--list` would not be read and the suite
+    // would run. The project's reporters are replaced, so that none of them reports a list.
+    const args = ['--list', '--reporter=null', `--output=${path.join(scratch, 'test-results')}`, ...kept(playwrightArgs)];
     const child = spawn(process.execPath, [playwright.cli, 'test', ...args], {
       cwd: testsDir,
       env,
@@ -86,4 +85,16 @@ export async function listTests(testsDir: string, playwright: Playwright, playwr
     process.off('exit', remove);
     for (const signal of signals) process.off(signal, stop);
   }
+}
+
+/** The user's arguments without those that would undo ours, or open a window or a debugger. */
+function kept(args: string[]): string[] {
+  const end = args.indexOf('--');
+  const options = end < 0 ? args : args.slice(0, end);
+  const ours = /^--(reporter|output)$/;
+  const left = options.filter((arg, i) => {
+    if (/^--(ui|debug|list|reporter=|output=)/.test(arg) || ours.test(arg)) return false;
+    return !(ours.test(options[i - 1] ?? '') && !arg.startsWith('-'));
+  });
+  return end < 0 ? left : [...left, ...args.slice(end)];
 }

@@ -131,6 +131,7 @@ function guardServers(webServers: Map<number, string>, seen: { started: number; 
     const start = spawnOptions?.env && spawnOptions.shell ? startedBy() : undefined;
     // Playwright started something through a shell, but not from the function we know for `webServer`.
     if (start === 'unrecognised') seen.unrecognised = true;
+    if (start && process.env[env.LIST_VARIABLE]) throw new Error('Coverage Chimp is only listing the tests.');
     if (start !== 'webServer') return spawn.apply(this, args as Parameters<typeof spawn>);
     // Not a spread: inherited properties are part of an environment too.
     const childEnv: NodeJS.ProcessEnv = {};

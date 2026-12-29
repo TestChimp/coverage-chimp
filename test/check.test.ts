@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
 import { chimp, git, makeToy, runToy, tempDir, withServer, type Toy, type Version } from './helpers.ts';
+import { childEnv } from '../src/run/env.ts';
 
 function commit(toy: Toy): void {
   git(toy.dir, 'add', '-A');
@@ -572,3 +574,38 @@ for (const [how, servers] of [
     if (!json.inspect.length) assert.match(json.inspectUnresolved[0].reason, /--inspect <app port>:9301/);
   });
 }
+
+// Playwright takes what follows a `--`, or an option that wants a value, over our own `--list`.
+for (const args of [['--', 'toy'], ['--', 'tests', '--', 'x'], ['--grep-invert'], ['--grep'], ['--reporter', 'line', '--', 'toy']]) {
+  test(`check starts no server and runs no test with these arguments: ${args.join(' ')}`, async () => {
+    const toy = await makeToy('toy-webserver');
+    write(toy, 'tests/ran.spec.js', `const { test } = require('@playwright/test');\n${RAN}`);
+    commit(toy);
+    await check(toy, ['--', ...args]);
+    assert.deepEqual(fs.readdirSync(toy.out), []);
+  });
+}
+
+// The second lock, should an option ever take `--list` away again.
+test('while the tests are only being listed, nothing of the project can be started', async () => {
+  const toy = await makeToy('toy-webserver');
+  write(toy, 'tests/ran.spec.js', `const { test } = require('@playwright/test');\n${RAN}`);
+  commit(toy);
+  const scratch = tempDir();
+  const env = childEnv(
+    { runDir: scratch, batchId: 'x', collectorUrl: 'http://127.0.0.1:9', preload: path.resolve('dist/preload.cjs') },
+    toy.env,
+  );
+  env.COVERAGE_CHIMP_LIST_FILE = path.join(scratch, 'list.json');
+  const cli = createRequire(path.join(toy.dir, 'x.js')).resolve('@playwright/test/cli');
+  const playwright = async () => {
+    const child = spawn(process.execPath, [cli, 'test'], { cwd: toy.dir, env, stdio: 'ignore' });
+    return new Promise((done) => child.on('close', done));
+  };
+  assert.notEqual(await playwright(), 0);
+  assert.deepEqual(fs.readdirSync(toy.out), [], 'the server was started');
+  // Without a server to start, the workers are what would run the tests.
+  write(toy, 'playwright.config.js', "module.exports = { testDir: 'tests', testMatch: 'ran.spec.js' };\n");
+  assert.notEqual(await playwright(), 0);
+  assert.deepEqual(fs.readdirSync(toy.out), [], 'a test was run');
+});
