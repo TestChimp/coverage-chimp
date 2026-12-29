@@ -29,9 +29,10 @@ function git(repo: string, ...args: string[]): string {
 /** `file` is relative to the repo root. A spec that cannot be used gives the reason, and never stops the run. */
 export async function readSpecAt(repo: string, sha: string, file: string): Promise<SpecResult> {
   const none = { spec: null, reason: UNREADABLE };
-  const relative = path.posix.normalize(file);
-  if (!file || relative.startsWith('/') || relative === '..' || relative.startsWith('../')) return none;
+  // Everything is inside: a spec that cannot be used, for whatever reason, must not stop the run.
   try {
+    const relative = path.posix.normalize(file);
+    if (!file || relative.startsWith('/') || relative === '..' || relative.startsWith('../')) return none;
     const commit = git(repo, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${sha}^{commit}`).trim();
     const files = new Map<string, unknown>();
     const spec = buildSpec(relative, (name) => {

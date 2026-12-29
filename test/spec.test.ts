@@ -402,3 +402,27 @@ test('a schema named by its file alone is numbered, the same way each time', asy
 test('a server path is templated as a call with no spec is', async () => {
   assert.deepEqual(await served(['https://h/orgs/support/api/price']), ['/orgs/{id}/api/{id}/hosts']);
 });
+
+test('reading a spec never throws: whatever goes wrong, there is no spec and a reason', async () => {
+  const { dir } = repoWith({
+    'chain.json': { openapi: '3.0.0', paths: { '/a': { $ref: '#/x/0' } }, x: Array.from({ length: 20_000 }, (_, i) => ({ $ref: `#/x/${i + 1}` })) },
+    'version.json': { openapi: { toString: 1 }, paths: {} },
+    'deep.json': `{"openapi":"3.0.0","paths":{},"x":${'['.repeat(200_000)}${']'.repeat(200_000)}}`,
+  });
+  const cases: [any, any, any][] = [
+    [dir, 'HEAD', 'chain.json'],
+    [dir, 'HEAD', 'version.json'],
+    [dir, 'HEAD', 'deep.json'],
+    [dir, 'HEAD', undefined],
+    [dir, undefined, 'chain.json'],
+    [path.join(dir, 'nowhere'), 'HEAD', 'chain.json'],
+    [undefined, 'HEAD', 'chain.json'],
+  ];
+  for (const [repo, sha, file] of cases) {
+    const result = await readSpecAt(repo, sha, file);
+    // The chain of paths ends in nothing, which leaves a spec without that path.
+    if (result.spec) assert.deepEqual(Object.keys(result.spec.paths), [], file);
+    else assert.ok(result.reason, String(file));
+    await loadSpecAt(repo, sha, file);
+  }
+});
