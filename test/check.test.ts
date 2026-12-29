@@ -335,6 +335,34 @@ test('run works out the inspector itself, for a webServer and for a server the u
   assert.deepEqual(status(second.stdout), ['web measured', 'server measured'], second.stderr);
 });
 
+test('a pair worked out from a server already running is confirmed like any other', async () => {
+  const toy = await makeToy('toy-cjs');
+  write(toy, 'packages/api/router.cjs', 'exports.list = () => 1;\n');
+  write(toy, 'packages/web/server.cjs', "const api = require('../api/router.cjs');\nconst http = require('node:http');\nconst serve = http.createServer;\nhttp.createServer = (handle) => serve((req, res) => (api.list(), handle(req, res)));\nrequire('../../server/index.cjs');\n");
+  const port = Number(toy.env.INSPECTOR_PORT);
+  const api = nodeComponent('api', 'packages/api', port);
+  config(toy, (c) => (c.components = [{ ...api, collectors: [{ ...api.collectors[0], buildSha: { from: 'head' } }] }]));
+  const app = spawn(process.execPath, [`--inspect=127.0.0.1:${port}`, 'packages/web/server.cjs'], {
+    cwd: toy.dir,
+    env: toy.env,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  try {
+    await new Promise((resolve) => app.stdout!.once('data', resolve));
+    const checked = await check(toy);
+    assert.equal(checked.json.inspect[0].running, true, checked.stdout);
+    const run = await runToy(toy, ['--json']);
+    const [result] = JSON.parse(run.stdout).collectors;
+    assert.equal(result.status, 'not_measured', run.stderr);
+    assert.match(result.reason, /packages\/web\/server\.cjs.*--inspect /);
+    // A pair the user gives is taken at their word.
+    const given = await runToy(toy, ['--json', '--inspect', `${toy.env.APP_PORT}:${port}`]);
+    assert.equal(JSON.parse(given.stdout).collectors[0].status, 'measured', given.stderr);
+  } finally {
+    app.kill('SIGKILL');
+  }
+});
+
 test('Java and Python needs are stated', async () => {
   const toy = await makeToy('toy-cjs');
   write(toy, 'pom.xml', '<project/>\n');

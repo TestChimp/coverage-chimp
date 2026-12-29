@@ -4,21 +4,71 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { parseEndpoint } from './collectors.js';
 import { inspectorIds, NOT_AN_INSPECTOR } from './inspector.js';
 
+export interface UserServer {
+  id: string;
+  /** The file the process was started with, and the folder it runs in. Each only when the operating system says. */
+  script?: string;
+  cwd?: string;
+}
+
 /**
- * The inspector id of the one process that listens on both ports. Undefined when that cannot be shown: two processes, no
- * inspector, or a server with workers of its own, whose inspector sees none of their work.
+ * The one process that listens on both ports, and its inspector id. Undefined when that cannot be shown: two processes,
+ * no inspector, or a server with workers of its own, whose inspector sees none of their work.
  */
-export async function userServerId(appPort: number, endpoint: string): Promise<string | undefined> {
+export async function userServer(appPort: number, endpoint: string): Promise<UserServer | undefined> {
   const port = parseEndpoint(endpoint)?.port;
   if (port === undefined) return undefined;
   const [app, inspector] = [listeners(appPort), listeners(port)];
   const [pid] = app;
   if (app.length !== 1 || inspector.length !== 1 || inspector[0] !== pid || hasWorkers(pid!)) return undefined;
   const ids = await inspectorIds(endpoint);
-  return ids.length === 1 && ids[0] !== NOT_AN_INSPECTOR ? ids[0] : undefined;
+  return ids.length === 1 && ids[0] !== NOT_AN_INSPECTOR ? { id: ids[0]!, ...startedFrom(pid!) } : undefined;
+}
+
+/** Node options whose value is the next argument, so it is not taken for the script. */
+const WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions']);
+const MORE_WITH_VALUE = new Set(['--env-file', '--title', '--inspect-port', '--debug-port', '--input-type']);
+
+/** Where a process runs from, for a server that nothing of ours is in. */
+function startedFrom(pid: number): { script?: string; cwd?: string } {
+  const cwd = cwdOf(pid);
+  if (!cwd) return {};
+  const args = argsOf(pid).slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    // Code given on the command line is not from a file.
+    if (['-e', '--eval', '-p', '--print'].includes(arg)) break;
+    if (WITH_VALUE.has(arg) || MORE_WITH_VALUE.has(arg)) i++;
+    else if (!arg.startsWith('-')) {
+      const script = [arg, `${arg}.js`, `${arg}.cjs`, `${arg}.mjs`].map((file) => path.resolve(cwd, file)).find((f) => fs.existsSync(f));
+      return { cwd, ...(script && { script }) };
+    }
+  }
+  return { cwd };
+}
+
+function argsOf(pid: number): string[] {
+  if (process.platform === 'linux') return read(`/proc/${pid}/cmdline`).split('\0').filter(Boolean);
+  // macOS gives one line, so a path with a space in it is not found.
+  return run('ps', ['-p', String(pid), '-o', 'args=']).trim().split(/\s+/);
+}
+
+function cwdOf(pid: number): string | undefined {
+  if (process.platform === 'linux') return target(`/proc/${pid}/cwd`);
+  const line = run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']).split('\n').find((l) => l.startsWith('n'));
+  return line?.slice(1);
+}
+
+function run(program: string, args: string[]): string {
+  try {
+    return execFileSync(program, args, { encoding: 'utf8' });
+  } catch {
+    return '';
+  }
 }
 
 /** The processes listening on a TCP port of this machine, as far as this user may know them. */

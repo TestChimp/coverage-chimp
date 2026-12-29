@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { CliError } from '../errors.js';
-import { userServerId } from '../run/owner.js';
+import { userServer } from '../run/owner.js';
 import { findPlaywright, type Playwright } from '../run/playwright.js';
 import { listening } from '../run/listening.js';
 import { blindSpotFinder, MAY_HAVE_BLIND_SPOTS, type BlindSpot } from './blindSpots.js';
@@ -297,7 +297,7 @@ async function runningApps(config: ConfigCheck['config'], basePorts: number[]): 
   for (const endpoint of new Set(endpoints)) {
     const port = portOf(endpoint);
     for (const appPort of new Set(basePorts)) {
-      if (port !== undefined && (await userServerId(appPort, endpoint))) found.set(port, appPort);
+      if (port !== undefined && (await userServer(appPort, endpoint))) found.set(port, appPort);
     }
   }
   return found;
@@ -319,7 +319,7 @@ async function runningWarning(
   const endpoint = (config?.components ?? [])
     .flatMap((c) => c.collectors.flatMap((k) => (k.type === 'node-inspector' ? k.endpoints : [])))
     .find((e) => pair && portOf(e) === pair.inspectorPort);
-  if (endpoint && (await userServerId(port, endpoint))) {
+  if (endpoint && (await userServer(port, endpoint))) {
     return `An app is already running on port ${port} and has the inspector on port ${pair!.inspectorPort}, so its Node code can be measured as it is.`;
   }
   return `An app is already running on port ${port}. Playwright will reuse it, and it will not be measured unless you stop it first.`;

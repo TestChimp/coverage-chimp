@@ -31,7 +31,7 @@ export interface Evidence {
   busyPorts: Set<number>;
   inspectors: InspectorReport[];
   /** Inspector ids of servers the user started, by inspector port. */
-  userServers: Map<number, string>;
+  userServers: Map<number, { id: string; script?: string; cwd?: string }>;
   /** Who answered on each endpoint just before and just after live coverage was read. */
   seen: Seen[];
   /** Inspector ports whose server went through a normal exit. */
@@ -172,7 +172,7 @@ function whyNotEndpoint(endpoint: string, evidence: Evidence): string | undefine
   const busy = appPorts.find((appPort) => evidence.busyPorts.has(appPort));
   let expected: string | undefined;
   if (busy !== undefined) {
-    expected = reports.length ? undefined : evidence.userServers.get(port);
+    expected = reports.length ? undefined : evidence.userServers.get(port)?.id;
     if (!expected) {
       return (
         `Something was already listening on port ${busy} before the run, and it could not be shown that the same ` +
@@ -217,11 +217,22 @@ function whyNotItsServer(name: string, endpoints: string[], evidence: Evidence, 
   for (const endpoint of endpoints) {
     const port = parseEndpoint(endpoint)?.port;
     if (port === undefined || !evidence.workedOut?.has(port)) continue;
-    const stranger = evidence.inspectors.find((r) => r.inspectorPort === port && !isServerOf(component, r, project));
+    const opened = evidence.inspectors.filter((r) => r.inspectorPort === port);
+    // A server the user started has nothing of ours in it, so it is told by what the operating system says of it.
+    const own = evidence.userServers.get(port);
+    const appPort = evidence.inspect.find((i) => i.inspectorPort === port)!.appPort;
+    const servers = opened.length ? opened : own ? [{ ...own, appPort }] : [];
+    const stranger = servers.find((s) => !isServerOf(component, s, project));
     if (!stranger) continue;
+    if (!stranger.script && !stranger.cwd) {
+      return (
+        `The app port of inspector port ${port} was worked out, but it could not be told where that server runs from. ` +
+        `If it is the right server, pass --inspect ${stranger.appPort}:${port}.`
+      );
+    }
     const script = stranger.script ? path.relative(project.root, stranger.script) : '';
     return (
-      `The app port of inspector port ${port} was worked out from the config, but the server that opened it ` +
+      `The app port of inspector port ${port} was worked out, but the server that has the inspector ` +
       `(${script && !script.startsWith('..') ? script : 'its script is not in this repo'}) is not inside its ` +
       `sourceRoots. If it is the right server, pass --inspect ${stranger.appPort}:${port}.`
     );
@@ -231,7 +242,7 @@ function whyNotItsServer(name: string, endpoints: string[], evidence: Evidence, 
 
 function isServerOf(
   component: Project['config']['components'][number],
-  { script, cwd }: InspectorReport,
+  { script, cwd }: { script?: string; cwd?: string },
   { root, config }: Project,
 ): boolean {
   const roots = component.sourceRoots.map((r) => path.resolve(root, r));

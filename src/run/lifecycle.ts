@@ -10,7 +10,7 @@ import { collectorResults, parseEndpoint, type CollectorResult, type Seen } from
 import { collectPython, judgePython, readProject, pythonNotes, writePythonSettings, type Project, type PythonSettings } from './deferred.js';
 import { childEnv, SERVER_OPTIONS_VARIABLE, type ServerOptions } from './env.js';
 import { listening } from './listening.js';
-import { userServerId } from './owner.js';
+import { userServer, type UserServer } from './owner.js';
 import { findPlaywright, startPlaywright } from './playwright.js';
 import { forceStopGroup, groupAlive, startTime, stopPlaywright, stopServer } from './processes.js';
 import { copyCachedTools, prepareRunDir, removeRawData } from './runDir.js';
@@ -242,14 +242,17 @@ async function findUserServers(
   inspect: RunOptions['inspect'],
   busyPorts: Set<number>,
   endpoints: string[],
-): Promise<Map<number, string>> {
-  const found = new Map<number, string>();
+): Promise<Map<number, UserServer>> {
+  const found = new Map<number, UserServer>();
   for (const { appPort, inspectorPort } of inspect) {
     if (!busyPorts.has(appPort)) continue;
     for (const endpoint of endpoints) {
       if (parseEndpoint(endpoint)?.port !== inspectorPort) continue;
-      const id = await userServerId(appPort, endpoint);
-      if (id) found.set(inspectorPort, id);
+      const server = await userServer(appPort, endpoint);
+      if (server) {
+        const cwd = realPath(server.cwd);
+        found.set(inspectorPort, { id: server.id, cwd, script: realPath(server.script, cwd) });
+      }
     }
   }
   return found;

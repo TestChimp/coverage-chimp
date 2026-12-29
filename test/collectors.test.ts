@@ -76,6 +76,15 @@ test('a Python result needs every server hooked and one of them to have run the 
   assert.equal(only({}).note, 'a note');
 });
 
+test('a worked out pair whose server cannot be placed is not measured', () => {
+  const running: Evidence = { ...served, busyPorts: new Set([3000]), inspectors: [], workedOut: new Set([9229]) };
+  const only = (change: object) =>
+    collectorResults(node, { ...running, userServers: new Map([[9229, { id: 'ours', ...change }]]) })[0]!;
+  assert.match(only({}).reason!, /could not be told where.*--inspect 3000:9229/);
+  assert.equal(only({ cwd: '/repo/server' }).status, 'measured');
+  assert.match(only({ cwd: '/repo' }).reason!, /not inside its sourceRoots.*--inspect 3000:9229/);
+});
+
 test('a worked out pair counts when the server is inside the component, or is the Next server of it', () => {
   const next: any = {
     root: '/repo',

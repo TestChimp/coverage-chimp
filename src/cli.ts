@@ -140,7 +140,7 @@ async function main(argv: string[]): Promise<number> {
       const whose = i.component ? `${i.component}, ` : '';
       process.stderr.write(`Inspector: ${whose}app port ${i.appPort}, inspector port ${i.inspectorPort} (${how[i.from as keyof typeof how]}).\n`);
     }
-    const workedOut = new Set(inspectors.filter((i) => i.from === 'config').map((i) => i.inspectorPort));
+    const workedOut = new Set(inspectors.filter((i) => i.from !== '--inspect').map((i) => i.inspectorPort));
     const noPort = new Map(checked.inspectUnresolved.flatMap((u) => (u.inspectorPort ? [[u.inspectorPort, u.reason]] : [])));
     const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json });
     const error = failure(result);
