@@ -488,3 +488,24 @@ test('an enum value of the spec that the filter takes is never reported', () => 
   assert.deepEqual(calls[0]!.requestEnums, [{ pointer: '/ip', value: 'up' }]);
   assert.deepEqual(calls[0]!.responseEnums, [{ pointer: '/ip', value: 'up' }]);
 });
+
+test('when no call is left and some could not be read or placed, API calls are not measured, with the counts', () => {
+  const unread = { method: 'GET', path: '/a', status: 200 };
+  const lost = call('/a', { origin: undefined });
+  const asset = call('/main.js', { httpMethod: 'GET' });
+  const other = call('/a', { origin: 'https://api.stripe.com' });
+  const result = (interactions: object[]) => apiResult({ status: 'measured' }, [upload(interactions)], null, [APP]);
+  for (const [interactions, unknown, unreadable] of [
+    [[unread], 0, 1],
+    [[lost, asset], 1, 0],
+    [[lost, lost, unread, other], 2, 1],
+  ] as [object[], number, number][]) {
+    const found = result(interactions);
+    assert.equal(found.status, 'not_measured', JSON.stringify(found));
+    const reason = found.status === 'not_measured' ? found.reason : '';
+    assert.match(reason, new RegExp(`\\b${unknown}\\b.*where they went.*\\b${unreadable}\\b.*could not be read`));
+  }
+  // Calls that are dropped because they are not the app's are a result, and so is a call that is left.
+  assert.equal(result([asset, other]).status, 'measured');
+  assert.equal(result([unread, call('/a')]).status, 'measured');
+});

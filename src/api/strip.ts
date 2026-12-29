@@ -361,8 +361,14 @@ export type ApiResult =
 export function apiResult(capture: ApiCapture, raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): ApiResult {
   if (capture.status !== 'measured') return capture;
   const { calls, dropped } = stripCallsCounted(raw, spec, origins);
-  if (!calls.length && dropped.unknownOrigin && !dropped.otherOrigin && !dropped.staticFile) {
-    return { status: 'not_measured', reason: 'The captured API calls do not say where they went, so none can be reported.' };
+  const { unknownOrigin, unreadable } = dropped;
+  if (!calls.length && (unknownOrigin || unreadable)) {
+    return {
+      status: 'not_measured',
+      reason:
+        `No captured API call can be reported: ${unknownOrigin} did not say where they went and ` +
+        `${unreadable} could not be read.`,
+    };
   }
   return { status: 'measured', calls, dropped };
 }
