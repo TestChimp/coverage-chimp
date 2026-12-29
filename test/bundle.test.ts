@@ -181,6 +181,7 @@ test('a run writes the bundle, prints a summary, and leaves no raw data or plant
   }
   assert.ok(!fs.existsSync(path.join(toy.runDir, 'collector.jsonl')));
   assert.ok(!fs.existsSync(path.join(toy.runDir, 'tests.json')));
+  assert.ok(!fs.existsSync(path.join(toy.runDir, 'preload.log')));
 });
 
 test('run folders older than a day are deleted, those with a delete token are kept', async () => {
