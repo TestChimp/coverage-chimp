@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { SpecDoc } from '../src/api/spec.ts';
 import { apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
 import { templatePath } from '../src/api/paths.ts';
-import { bodies, chimp, makeToy, readLog, runToy, tempDir, withServer, type Version } from './helpers.ts';
+import { ROOT, bodies, chimp, makeToy, readLog, runToy, tempDir, withServer, type Version } from './helpers.ts';
 
 const PLANTED = {
   email: 'jane.doe@corp.example',
@@ -337,4 +338,27 @@ test('many calls against a large spec take seconds, not minutes', () => {
   const found = stripCalls([upload(calls)], { openapi: '3.0.0', paths } as unknown as SpecDoc, [APP]);
   assert.equal(found.length, 2000);
   assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+});
+
+/** Every file under a folder with a hash of what is in it. Links are not followed. */
+function hashes(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return (fs.readdirSync(dir, { recursive: true, withFileTypes: true }))
+    .filter((e) => e.isFile())
+    .map((e) => path.join(e.parentPath, e.name))
+    .sort()
+    .map((file) => `${path.relative(dir, file)} ${createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`);
+}
+
+test('the fixture is changed only in memory: a run leaves every installed package file as it was', async () => {
+  const toy = await makeToy('toy-cjs');
+  const folders = [path.join(ROOT, 'node_modules', '@testchimp'), path.join(toy.dir, 'node_modules', '@testchimp'), path.join(toy.dir, 'node_modules', 'playwright')];
+  const before = folders.map(hashes);
+  assert.ok(before[0]!.some((line) => line.startsWith('playwright/dist/api-coverage/capture.js ')));
+  await withServer(toy, async () => {
+    const result = await runToy(toy);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.ok(readLog(toy.runDir).some((p) => p.body?.interactions?.[0]?.origin), 'the rewrite was in effect');
+  });
+  assert.deepEqual(folders.map(hashes), before);
 });
