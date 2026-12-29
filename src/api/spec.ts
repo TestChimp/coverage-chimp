@@ -72,6 +72,16 @@ export function safeValue(value: unknown): value is Scalar {
   return typeof value === 'string' && value.length <= MAX_LENGTH && !looksSensitive(value);
 }
 
+const IDENTIFIER = /^[A-Za-z0-9_]{1,40}$/;
+const paramName = (name: string) => (IDENTIFIER.test(name) && !looksSensitive(name) ? name : 'param');
+
+/** A segment of a path key. Braces that are not a pair make the whole of it unknown. */
+function templateSegment(segment: string): string {
+  const written = segment.split(/\{[^{}]*\}/);
+  if (written.some((text) => /[{}]/.test(text) || looksSensitive(text))) return '{id}';
+  return segment.replace(/\{([^{}]*)\}/g, (_, name: string) => `{${paramName(name)}}`);
+}
+
 interface At {
   node: unknown;
   file: string;
@@ -176,7 +186,7 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     // Swagger 2 puts the type and enum on the parameter itself.
     const { required: _required, properties: _properties, ...inline } = schema(node, file, 0);
     return {
-      name: node.name,
+      name: node.in === 'path' ? paramName(node.name) : node.name,
       in: node.in,
       ...(typeof node.required === 'boolean' && { required: node.required }),
       ...inline,
@@ -243,15 +253,15 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   const paths: SpecDoc['paths'] = {};
   for (const [template, given] of Object.entries(root.paths)) {
     if (!template.startsWith('/') || /[?#]/.test(template) || template.length > MAX_LENGTH) continue;
-    // A literal part that looks like a value is not the name of anything.
-    if (segmentsOf(template).some((part) => looksSensitive(part.replace(/\{[^{}]*\}/g, '')))) continue;
     const { node, file } = follow(given, rootFile);
     if (!isNode(node)) continue;
     const operations: Record<string, Operation> = {};
     for (const method of METHODS) {
       if (isNode(node[method])) operations[method] = operation(node[method], file, list(node.parameters));
     }
-    paths[base + template] = operations;
+    const key = `${base}/${segmentsOf(template).map(templateSegment).join('/')}`;
+    // Two paths can come out the same.
+    paths[key] = { ...operations, ...paths[key] };
   }
   return {
     ...(swagger ? { swagger: version } : { openapi: version }),

@@ -230,3 +230,35 @@ test('of where a server is, no host stays and only words of an API stay of its p
   const swagger = await specOf({ swagger: '2.0', basePath: '/acme-corp/api', paths: { '/hosts': {} } });
   assert.deepEqual(Object.keys(swagger.paths), ['/{id}/api/hosts']);
 });
+
+test('of a path of the spec, a name that is no identifier becomes {param} and a flagged part {id}', async () => {
+  const paths = [
+    '/a/{jane.roe@x.com}',
+    '/t/john-smith/x/{a@b.co}',
+    '/b/{user_id}/{john-smith}/{' + 'n'.repeat(41) + '}/{AKIAIOSFODNN7EXAMPLE}',
+    '/hosts/10.0.0.1',
+    '/mail/jane@corp.example/{id}',
+    '/broken/{a{b}}',
+    '/files/report-{year}.csv',
+  ];
+  assert.deepEqual(await served([], paths), [
+    '/a/{param}',
+    '/t/john-smith/x/{param}',
+    '/b/{user_id}/{param}/{param}/{param}',
+    '/hosts/{id}',
+    '/mail/{id}/{id}',
+    '/broken/{id}',
+    '/files/report-{year}.csv',
+  ]);
+  const spec = await specOf({
+    openapi: '3.0.0',
+    paths: {
+      '/u/{john-smith}': { get: { parameters: [{ name: 'john-smith', in: 'path' }] } },
+      '/h/10.0.0.1': { get: {} },
+      '/h/10.0.0.2': { post: {} },
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(spec), /john|10\.0/);
+  // Paths that come out the same keep the operations of both.
+  assert.deepEqual(Object.keys(spec.paths['/h/{id}']).sort(), ['get', 'post']);
+});
