@@ -491,3 +491,18 @@ test('Milliways since v1.0.0: 80 functions changed, 52 of them run by E2E', { sk
   assert.equal(changed.length, 80);
   assert.equal(changed.filter((id) => run.has(id)).length, 52);
 });
+
+test('a release with many tags on one commit takes one start point, so each release keeps its own', async () => {
+  const repo = makeRepo();
+  const releases: string[] = [];
+  for (const [i, daysAgo] of [9, 6, 3].entries()) {
+    repo.write('src/a.js', fn('one', String(i)));
+    releases.push(repo.commit(daysAgo));
+    for (let p = 0; p < 12; p++) repo.git('tag', `pkg${p}-v1.${i}.0`);
+  }
+  repo.write('src/a.js', fn('one', '9'));
+  repo.commit(1);
+  const tags = (await findStartPoints(repo.dir)).points.filter((p) => p.kind === 'tag');
+  assert.deepEqual(tags.map((p) => p.sha), [...releases].reverse());
+  assert.deepEqual(tags.map((p) => p.label), ['pkg9-v1.2.0', 'pkg9-v1.1.0', 'pkg9-v1.0.0']);
+});

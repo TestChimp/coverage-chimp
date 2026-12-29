@@ -56,7 +56,10 @@ export async function findStartPoints(repo: string): Promise<StartPoints> {
     });
   if (!tags.length) notes.push('There are no tags, so no start point by release.');
   tags.sort((a, b) => b.time - a.time || (a.label < b.label ? 1 : -1));
-  found.push(...tags.filter((t) => t.sha !== head).slice(0, MAX_TAGS));
+  // One per commit before the limit: a release can have a tag for each of its packages.
+  const releases = new Map<string, (typeof tags)[number]>();
+  for (const tag of tags) if (tag.sha !== head && !releases.has(tag.sha)) releases.set(tag.sha, tag);
+  found.push(...[...releases.values()].slice(0, MAX_TAGS));
 
   for (const ref of DEFAULT_BRANCHES) {
     if (!(await git.resolveCommit(ref))) continue;
