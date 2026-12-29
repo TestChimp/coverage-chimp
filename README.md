@@ -53,7 +53,7 @@ coverage-chimp delete <report id>
 * `check` looks over the project and says what is missing. It loads your Playwright config and lists your tests.
   It starts no server and runs no test.
 * `run` runs your suite once and writes `bundle.json` in `~/.coverage-chimp/runs/`.
-* `upload` sends the bundle of a run (the latest one if you name none).
+* `upload` sends the bundle of a run. If you name none, it takes the latest one, shows its project and run time, and asks.
 * `delete` removes an uploaded report.
 
 | Option | For |
@@ -64,7 +64,7 @@ coverage-chimp delete <report id>
 | `--next-browser-maps` | Browser source maps for a `next build` that happens inside the run |
 | `--allow-remote` | Run although the tests point at another machine |
 | `--run-dir <folder>` | Write the run somewhere else, outside the repo |
-| `--yes` | `upload` without asking |
+| `--yes` | `upload <run folder>` without asking. The folder has to be named |
 | `--json` | Any command: one JSON object on stdout, everything else on stderr |
 
 Exit codes: 0 report ready (even if tests failed), 1 could not measure, 2 wrong usage, 130 interrupted.

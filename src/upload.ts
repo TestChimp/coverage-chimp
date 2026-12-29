@@ -59,6 +59,25 @@ export function findRun(named: string | undefined): string {
   return latest;
 }
 
+/** Which project and run a folder's report is of. */
+function about(runDir: string): string {
+  const { projectName, createdAt } = JSON.parse(fs.readFileSync(path.join(runDir, 'bundle.json'), 'utf8')) as Record<string, unknown>;
+  return `project ${projectName}, run of ${createdAt}`;
+}
+
+/** The latest run may be of another project than the one meant, so without a folder somebody has to look. */
+export function chooseRun(named: string | undefined, yes: boolean): string {
+  const runDir = findRun(named);
+  if (!named && yes) {
+    throw new CliError(
+      `With --yes, name the run folder: coverage-chimp upload <run folder> --yes\n` +
+        `The latest is ${about(runDir)}: ${runDir}`,
+      2,
+    );
+  }
+  return runDir;
+}
+
 export async function upload(runDir: string, options: { yes: boolean; say: (text: string) => void }): Promise<Uploaded> {
   const { say } = options;
   const base = apiBase();
@@ -80,6 +99,7 @@ export async function upload(runDir: string, options: { yes: boolean; say: (text
   say(
     [
       `Ready to upload to ${base}:`,
+      `  ${about(runDir)}`,
       `${some(bundle.code.functions.length, 'function name')}, with file paths and line numbers`,
       `${some(operations, 'API operation')}: paths, field names, status codes`,
       `${some(bundle.tests.length, 'test name')} with pass or fail`,

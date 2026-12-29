@@ -17,7 +17,7 @@ import { runSuite, type RunResult } from './run/lifecycle.js';
 import { findPlaywright } from './run/playwright.js';
 import { selection } from './run/selection.js';
 import { defaultRunsDir, prepareRunDir, removeOldRuns } from './run/runDir.js';
-import { deleteReport, findRun, upload } from './upload.js';
+import { chooseRun, deleteReport, upload } from './upload.js';
 
 const USAGE = `Usage: coverage-chimp check --tests <folder with the Playwright config> [--json] [-- <playwright args>]
        coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]
@@ -25,6 +25,7 @@ const USAGE = `Usage: coverage-chimp check --tests <folder with the Playwright c
        coverage-chimp delete <report id> [--json]
 check looks over the project without starting servers or running tests. run measures one run of the suite.
 upload sends the report of a run, the latest one if none is named, after you say yes. delete removes it again.
+--yes needs the run folder to be named.
   --allow-remote                         go ahead although the tests run against another machine
   --inspect <app port>:<inspector port>  only if check cannot work out a server's port (repeat for more servers)
   --python <path>                        the Python that has coverage.py
@@ -50,7 +51,7 @@ async function share(argv: string[]): Promise<number> {
       say('The report is deleted.\n');
       if (json) process.stdout.write(`${JSON.stringify({ ok: true, id: target })}\n`);
     } else {
-      const uploaded = await upload(findRun(target), { yes: !!parsed.values.yes, say });
+      const uploaded = await upload(chooseRun(target, !!parsed.values.yes), { yes: !!parsed.values.yes, say });
       say(`\nReport:  ${uploaded.report}\nDelete:  ${uploaded.delete}\n`);
       if (json) process.stdout.write(`${JSON.stringify({ ok: true, ...uploaded })}\n`);
     }
