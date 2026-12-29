@@ -134,8 +134,19 @@ test('it gives up after 5 retries', async () => {
   assert.match(result.stderr, /503/);
 });
 
-test('the address can only be changed to this machine', () => {
+test('the address is production', () => {
   assert.equal(apiBase({}), 'https://coverage.testchimp.io');
+});
+
+test('COVERAGE_CHIMP_ENV=staging is staging, and no other value is taken', () => {
+  assert.equal(apiBase({ COVERAGE_CHIMP_ENV: 'staging' }), 'https://coverage-staging.testchimp.io');
+  assert.throws(() => apiBase({ COVERAGE_CHIMP_ENV: 'stagign' }), /staging/);
+});
+
+test('a loopback address overrides both, and any other is refused', () => {
+  const local = { COVERAGE_CHIMP_ENV: 'staging', COVERAGE_CHIMP_API_URL: 'http://127.0.0.1:4000' };
+  assert.equal(apiBase(local), 'http://127.0.0.1:4000');
+  assert.throws(() => apiBase({ COVERAGE_CHIMP_API_URL: 'https://coverage-staging.testchimp.io' }), /this machine/);
   assert.equal(apiBase({ COVERAGE_CHIMP_API_URL: 'http://localhost:4000/' }), 'http://localhost:4000');
   for (const url of ['https://example.com', 'http://127.0.0.1.example.com', 'http://user@localhost:1@evil.example', 'nonsense']) {
     assert.throws(() => apiBase({ COVERAGE_CHIMP_API_URL: url }), /this machine/, url);

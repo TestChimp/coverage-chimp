@@ -10,8 +10,8 @@ import { LIMITS } from './bundle/validate.ts';
 import { CliError } from './errors.ts';
 import { defaultRunsDir, UPLOAD_FILE } from './run/runDir.ts';
 
-/** To be confirmed by the backend plan. */
 const UPLOAD_URL = 'https://coverage.testchimp.io';
+const STAGING_URL = 'https://coverage-staging.testchimp.io';
 const ROUTE = '/api/public/coverage_reports';
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const RETRIES = 5;
@@ -20,10 +20,14 @@ const TIMEOUT_MS = 120_000;
 const ID = /^[\w-]{1,100}$/;
 const DELETE_TOKEN = /^[\w.~+/=-]{1,500}$/;
 
-/** TestChimp's address. A variable can only move it to this machine, for tests. */
+/** TestChimp's address, or its staging one. A variable can only move it to this machine, for tests. */
 export function apiBase(env: NodeJS.ProcessEnv = process.env): string {
   const given = env.COVERAGE_CHIMP_API_URL;
-  if (!given) return UPLOAD_URL;
+  if (!given) {
+    const name = env.COVERAGE_CHIMP_ENV;
+    if (name && name !== 'staging') throw new CliError('COVERAGE_CHIMP_ENV can only be staging.', 2);
+    return name ? STAGING_URL : UPLOAD_URL;
+  }
   const url = URL.canParse(given) ? new URL(given) : undefined;
   if (!url || !/^https?:$/.test(url.protocol) || !LOOPBACK.has(url.hostname) || url.username || url.password) {
     throw new CliError('COVERAGE_CHIMP_API_URL can only be an address of this machine.', 2);
