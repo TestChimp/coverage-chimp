@@ -82,22 +82,22 @@ test("the caller's TestChimp settings and proxy reach no child, and nothing leav
   const toy = await makeToy('toy-wrapped');
   const spied = addSpy(toy);
   Object.assign(toy.env, {
-    TESTCHIMP_API_KEY: 'secret',
+    TESTCHIMP_API_KEY: 'planted-s3cret',
     TESTCHIMP_INGRESS_URL: 'https://example.invalid',
-    TESTCHIMP_RELEASE: 'secret',
+    TESTCHIMP_RELEASE: 'planted-s3cret',
     HTTP_PROXY: 'http://proxy.invalid:3128',
   });
   // The server is the test's own child, not the CLI's.
   await withServer({ ...toy, env: { ...toy.env, NODE_OPTIONS: '' } }, async () => {
     const result = await runToy(toy);
     assert.equal(result.code, 0, result.stderr);
-    assert.ok(!(result.stdout + result.stderr).includes('secret'));
+    assert.ok(!(result.stdout + result.stderr).includes('planted-s3cret'));
   });
   const lines = spied();
   const children = lines.filter((l) => l.argv && l.argv[0] !== CLI);
   assert.ok(children.length >= 2, 'Playwright and a worker');
   for (const child of children) {
-    assert.ok(!JSON.stringify(child.env).match(/secret|example\.invalid/), JSON.stringify(child));
+    assert.ok(!JSON.stringify(child.env).match(/planted-s3cret|example\.invalid/), JSON.stringify(child));
     for (const name of ['BACKEND_URL', 'INGRESS_URL', 'PLATFORM_BACKEND_URL']) {
       assert.match(child.env[`TESTCHIMP_${name}`], /^http:\/\/127\.0\.0\.1:\d+$/);
     }

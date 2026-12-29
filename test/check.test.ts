@@ -566,7 +566,9 @@ ${RAN}`);
   );
   assert.doesNotMatch(result.stdout, /abcdef/);
   const run = await runToy(toy);
-  assert.equal(run.code, 0, run.stderr);
+  // It goes ahead. No app runs here, so it has nothing to report.
+  assert.equal(run.code, 1, run.stderr);
+  assert.match(run.stderr, /Nothing was measured/);
   assert.match(run.stderr, /login\.example\.com \(tests\/toy\.spec\.js:4\)/);
   assert.ok(fs.existsSync(path.join(toy.out, 'ran')));
 });

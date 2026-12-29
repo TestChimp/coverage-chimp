@@ -304,7 +304,9 @@ test('processes started by the project keep exactly the environment they were gi
      });`,
   );
   const result = await runToy(toy, ['--', 'child']);
-  assert.equal(result.code, 0, result.stderr);
+  // These tests use no page and no API, so there is nothing to report.
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /Nothing was measured/);
   assert.deepEqual(counts(result.stdout), { passed: 3 }, result.stdout);
 });
 

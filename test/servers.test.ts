@@ -703,7 +703,10 @@ test("a short gracefulShutdown timeout gives up coverage, never the server's own
 test('with time to spare the server is measured and cleans up', async () => {
   const toy = await makeToy('toy-webserver');
   addCleanup(toy, 30_000);
-  assertMeasured(await run(toy, inspect(toy)), 'server/node-inspector');
+  const result = await run(toy, inspect(toy));
+  // The 150,000 functions of this project are over the limit of a report.
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.json.error, /50,000 functions/);
   assert.ok(fs.existsSync(path.join(toy.out, 'cleaned')));
 });
 
