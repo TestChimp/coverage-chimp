@@ -23,6 +23,7 @@ const CODE_COVERAGE = /[\\/]@testchimp[\\/]code-coverage[\\/]dist[\\/]index\.cjs
 const PLAYWRIGHT_TEST = /[\\/]node_modules[\\/]playwright[\\/]test\.js$/;
 const TESTCHIMP_RUNTIME = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]runtime\.js$/;
 const TESTCHIMP_REPORTER = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]reporter\.js$/;
+const WORKER = /[\\/]playwright[\\/]lib[\\/]worker[\\/](workerMain|workerProcessEntry)\.js$/;
 
 /**
  * Playwright's runner, workers and loaders. The other Node processes of a run are the project's own, its servers among
@@ -121,6 +122,9 @@ function hookLoad(): void {
   let install: ((test: unknown) => any) | undefined;
 
   prototype.load = function (this: { exports: any }, filename: string) {
+    // A worker is what runs tests, and none may while they are only being listed. Older Playwright also forks to read
+    // the test files, so a fork by itself does not tell.
+    if (process.env[env.LIST_VARIABLE] && WORKER.test(filename)) throw new Error('Coverage Chimp is only listing the tests.');
     load.call(this as never, filename);
     this.exports = servers.nextBrowserMaps(filename, this.exports);
     if (CODE_COVERAGE.test(filename)) {
@@ -171,10 +175,7 @@ function keepPreloadInWorkers(): void {
   childProcess.fork = function (this: unknown, ...args: any[]) {
     const at = Array.isArray(args[1]) ? 2 : 1;
     const options = args[at];
-    const ofPlaywright = /[\\/]playwright[\\/]lib[\\/]/.test(String(args[0]));
-    // A worker is what runs tests, and none may while they are only being listed.
-    if (ofPlaywright && process.env[env.LIST_VARIABLE]) throw new Error('Coverage Chimp is only listing the tests.');
-    if (options?.env && ofPlaywright && !options.env.NODE_OPTIONS?.includes(own)) {
+    if (options?.env && /[\\/]playwright[\\/]lib[\\/]/.test(String(args[0])) && !options.env.NODE_OPTIONS?.includes(own)) {
       args[at] = { ...options, execArgv: [...(options.execArgv ?? process.execArgv), '--require', __filename] };
     }
     return fork.apply(this, args as Parameters<typeof fork>);

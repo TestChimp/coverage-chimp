@@ -587,8 +587,9 @@ for (const args of [['--', 'toy'], ['--', 'tests', '--', 'x'], ['--grep-invert']
 }
 
 // The second lock, should an option ever take `--list` away again.
-test('while the tests are only being listed, nothing of the project can be started', async () => {
-  const toy = await makeToy('toy-webserver');
+for (const version of ['latest', 'v140'] as Version[]) {
+test(`while the tests are only being listed, nothing of the project can be started (Playwright ${version})`, async () => {
+  const toy = await makeToy('toy-webserver', version);
   write(toy, 'tests/ran.spec.js', `const { test } = require('@playwright/test');\n${RAN}`);
   commit(toy);
   const scratch = tempDir();
@@ -609,6 +610,7 @@ test('while the tests are only being listed, nothing of the project can be start
   assert.notEqual(await playwright(), 0);
   assert.deepEqual(fs.readdirSync(toy.out), [], 'a test was run');
 });
+}
 
 test('headers, tokens and passwords in start commands and addresses are never printed', async () => {
   const toy = await makeToy('toy-webserver');
