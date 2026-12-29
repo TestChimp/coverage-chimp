@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import type { SpecDoc } from '../src/api/spec.ts';
 import { apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
 import { templatePath } from '../src/api/paths.ts';
-import { tempDir } from './helpers.ts';
+import { bodies, chimp, makeToy, readLog, runToy, tempDir, withServer, type Version } from './helpers.ts';
 
 const PLANTED = {
   email: 'jane.doe@corp.example',
@@ -296,3 +296,23 @@ test('uploads are read from the raw log, a line at a time', () => {
   );
   assert.deepEqual([...apiUploads(file)].map((u) => u.interactions), [[{ endpoint: '/é' }], []]);
 });
+
+for (const [fixture, version] of [['toy-cjs', 'latest'], ['toy-esm', 'latest'], ['toy-cjs', 'v140']] as [string, Version][]) {
+  test(`a real run says where each call went and which test made it (${fixture}, Playwright ${version})`, async () => {
+    const toy = await makeToy(fixture, version);
+    await withServer(toy, async () => {
+      const checked = JSON.parse((await chimp(['check', '--tests', toy.dir, '--json'], toy.env)).stdout);
+      const result = await runToy(toy);
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      const log = path.join(toy.runDir, 'collector.jsonl');
+      const { calls, dropped } = stripCallsCounted(apiUploads(log), null, appOrigins(checked));
+      assert.deepEqual(dropped, { otherOrigin: 0, unknownOrigin: 0, staticFile: 0, unreadable: 0 });
+      // Once from the page and once from the `request` fixture.
+      assert.deepEqual(calls.map((c) => [c.method, c.path, c.status, c.count, c.tests.length]), [['GET', '/api/hello', 200, 2, 2]]);
+      // The same ids as the code evidence has. That lists only the test with browser code.
+      const refs = bodies(readLog(toy.runDir), '/ingest_code_test_evidence').flatMap((b) => b.tests.map((t: any) => t.testExecutionRef));
+      assert.ok(refs.length);
+      for (const ref of refs) assert.ok(calls[0]!.tests.includes(ref.replace(/_attempt_\d+$/, '')), `${ref} not in ${calls[0]!.tests}`);
+    });
+  });
+}

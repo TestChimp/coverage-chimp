@@ -18,3 +18,17 @@ export function rewrite<T extends { source?: unknown }>(url: string, loaded: T):
   }
   return { ...loaded, source: source.replace(IMPORT, REQUIRE) };
 }
+
+/** The two places in TestChimp's fixture that keep only the path of a captured call. */
+const KEEPS_PATH = /endpoint: (?:stripPath|\(0, capture_1\.stripPath\))\(url\),/;
+/** Unreadable addresses give none, and such a call is left out of the report. */
+const ORIGIN = 'origin: (() => { try { return new URL(url).origin; } catch { return undefined; } })(),';
+
+/** Without the host it cannot be told whether a call was to the app or to someone else's service. */
+export function addOrigin(filename: string, source: string): string {
+  if (!KEEPS_PATH.test(source)) {
+    process.stderr.write(`coverage-chimp: ${filename} has an unexpected shape, API calls will not be in the report.\n`);
+    return source;
+  }
+  return source.replace(KEEPS_PATH, (kept) => `${kept} ${ORIGIN}`);
+}

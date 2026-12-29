@@ -23,6 +23,7 @@ const CODE_COVERAGE = /[\\/]@testchimp[\\/]code-coverage[\\/]dist[\\/]index\.cjs
 const PLAYWRIGHT_TEST = /[\\/]node_modules[\\/]playwright[\\/]test\.js$/;
 const TESTCHIMP_RUNTIME = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]runtime\.js$/;
 const TESTCHIMP_REPORTER = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]reporter\.js$/;
+const API_CAPTURE = /[\\/]@testchimp[\\/]playwright[\\/]dist[\\/]api-coverage[\\/](capture|request-capture)\.js$/;
 const WORKER = /[\\/]playwright[\\/]lib[\\/]worker[\\/](workerMain|workerProcessEntry)\.js$/;
 
 /**
@@ -46,6 +47,7 @@ if (runDir) {
       keepPreloadInWorkers();
     }
     hookLoad();
+    if (inPlaywright) keepOrigins();
     servers.openInspectors();
   } else if (process.env[LOADER_THREAD]) {
     hookEsm();
@@ -157,6 +159,16 @@ function hookLoad(): void {
         process.stderr.write(`coverage-chimp: could not wrap ${filename}: ${(error as Error).message}\n`);
       }
     }
+  };
+}
+
+/** Has TestChimp's fixture say which host each captured API call went to. */
+function keepOrigins(): void {
+  const prototype = (Module as unknown as { prototype: { _compile(content: string, filename: string, ...rest: unknown[]): unknown } })
+    .prototype;
+  const compile = prototype._compile;
+  prototype._compile = function (this: unknown, content, filename, ...rest) {
+    return compile.call(this, API_CAPTURE.test(filename) ? hooks.addOrigin(filename, content) : content, filename, ...rest);
   };
 }
 
