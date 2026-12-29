@@ -46,10 +46,10 @@ export interface Evidence {
   /** Our hook noted at least one Python process, so there is something to vouch for the data. */
   pythonHooked?: boolean;
   /**
-   * From the Python processes: whether one without our hook may have run the components' code, which components a
+   * From the Python processes: why one without our hook leaves the components' data in doubt, which components a
    * hooked one ran, and what to say beside a component that is measured.
    */
-  python?: { blocked: boolean; ran: Set<string>; notes: Map<string, string> };
+  python?: { blocked?: string; ran: Set<string>; notes: Map<string, string> };
   /** What `coverage collect` said, by component. */
   problems: Map<string, string>;
   jacocoRefused: boolean;
@@ -66,10 +66,6 @@ const NO_PYTHON_DATA =
 const NO_HOOK =
   'No Python process of the server loaded our hook, so its data cannot be shown to be complete. The hook needs ' +
   'coverage.py 7.13 or newer, and a command that does not use python -I, -E or -S or replace PYTHONPATH in a script.';
-
-const UNHOOKED_SERVER =
-  'A Python process of a webServer ran without our hook, for example with python -I, -E or -S, and it may have run code ' +
-  'of this component. The data cannot be shown to be complete.';
 
 const NONE_RAN =
   'The server ran none of the code under its sourceRoots. Check that it runs from this repo.';
@@ -133,7 +129,7 @@ function whyNot(component: string, collector: CollectorConfig, evidence: Evidenc
       }
       if (!python) return undefined;
       if (!evidence.pythonHooked) return NO_HOOK;
-      if (evidence.python?.blocked) return UNHOOKED_SERVER;
+      if (evidence.python?.blocked) return evidence.python.blocked;
       return evidence.serverCodeRan.has(component) && evidence.python?.ran.has(component) !== false ? undefined : NONE_RAN;
     case 'CODE_COLLECTOR_DIRTY':
       return 'There are uncommitted changes under its sourceRoots. Commit them and run again.';

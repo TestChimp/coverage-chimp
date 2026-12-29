@@ -210,13 +210,15 @@ function notePython(group: number): void {
   if (!options.pythonPath) return;
   const found = processes.pythonMembers(group);
   if (!found) return note('python-unlisted');
-  for (const { pid, command, cwd } of found) {
+  for (const { pid, ancestors, command, cwd, pythonPath } of found) {
     if (notedPython.has(pid)) continue;
     notedPython.add(pid);
     const about = pythonProcesses.describePython(command);
     if (about === 'tool') continue;
-    const { script } = about;
-    note(`python ${JSON.stringify({ pid, cwd, script: script && (cwd ? path.resolve(cwd, script) : script) })}`);
+    const script = about.script && cwd ? path.resolve(cwd, about.script) : about.script;
+    const lostPath = pythonPath !== undefined && !pythonPath.split(':').includes(options.pythonPath!);
+    const program = path.basename(command[0]!);
+    note(`python ${JSON.stringify({ pid, ancestors, program, runs: about.runs, script, flag: about.flag, lostPath })}`);
   }
 }
 

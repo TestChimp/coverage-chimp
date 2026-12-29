@@ -9,6 +9,7 @@ const PLAYWRIGHT = /[\\/]node_modules[\\/](@playwright[\\/]test|playwright)[\\/]
 
 export interface Member {
   pid: number;
+  parent: number;
   /** The program and its arguments. Arguments can hold secrets, so only the program's name is ever printed. */
   command: string[];
 }
@@ -44,9 +45,9 @@ function procMembers(group: number): Member[] | undefined {
   }
   return pids.flatMap((pid) => {
     try {
-      const [state, , pgrp] = procStat(pid);
+      const [state, parent, pgrp] = procStat(pid);
       if (Number(pgrp) !== group || state === 'Z') return [];
-      return [{ pid: Number(pid), command: fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0') }];
+      return [{ pid: Number(pid), parent: Number(parent), command: fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0') }];
     } catch {
       return []; // Ended while we were looking.
     }
@@ -57,32 +58,52 @@ function psMembers(group: number): Member[] | undefined {
   let rows: string[];
   try {
     const options = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 } as const;
-    rows = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,stat=,command='], options).split('\n');
+    rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid=,stat=,command='], options).split('\n');
   } catch {
     return undefined;
   }
   return rows.flatMap((row) => {
-    const [, pid, pgid, state, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row) ?? [];
-    return Number(pgid) === group && !state!.startsWith('Z') ? [{ pid: Number(pid), command: command!.split(' ') }] : [];
+    const [, pid, parent, pgid, state, command] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row) ?? [];
+    if (Number(pgid) !== group || state!.startsWith('Z')) return [];
+    return [{ pid: Number(pid), parent: Number(parent), command: command!.split(' ') }];
   });
 }
 
-/** The running Python processes of a process group, with where each was started when this machine tells. */
-export function pythonMembers(group: number): (Member & { cwd?: string })[] | undefined {
+export interface PythonMember extends Member {
+  /** The processes of the group it comes from, the nearest first. */
+  ancestors: number[];
+  /** Where it was started, and its environment's PYTHONPATH, when this machine tells. */
+  cwd?: string;
+  pythonPath?: string;
+}
+
+/** The running Python processes of a process group. */
+export function pythonMembers(group: number): PythonMember[] | undefined {
   const linux = process.platform === 'linux';
-  return members(group)?.flatMap((member) => {
+  const all = members(group);
+  const parents = new Map(all?.map((m) => [m.pid, m.parent]));
+  const ancestors = (pid: number) => {
+    const found: number[] = [];
+    for (let at = parents.get(pid); at !== undefined && !found.includes(at); at = parents.get(at)) found.push(at);
+    return found;
+  };
+  return all?.flatMap((member) => {
     let program = member.command[0]!;
     let cwd: string | undefined;
+    let pythonPath: string | undefined;
     if (linux) {
       try {
         // What runs, whatever the process calls itself.
         program = fs.readlinkSync(`/proc/${member.pid}/exe`);
         cwd = fs.readlinkSync(`/proc/${member.pid}/cwd`);
+        const environ = fs.readFileSync(`/proc/${member.pid}/environ`, 'utf8').split('\0');
+        pythonPath = environ.find((e) => e.startsWith('PYTHONPATH='))?.slice('PYTHONPATH='.length) ?? '';
       } catch {
         return []; // Ended while we were looking.
       }
     }
-    return /^python[\d.]*$/i.test(program.split('/').pop()!) ? [{ ...member, cwd }] : [];
+    if (!/^python[\d.]*$/i.test(program.split('/').pop()!)) return [];
+    return [{ ...member, ancestors: ancestors(member.pid), cwd, pythonPath }];
   });
 }
 

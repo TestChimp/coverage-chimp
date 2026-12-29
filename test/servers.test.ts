@@ -137,7 +137,7 @@ async function addPython(
  * A second Python server on its own port, after `addPython`. `file` decides which component it belongs to, `flags` go to
  * its Python.
  */
-async function addSecondPython(toy: Toy, file: string, flags = ''): Promise<void> {
+async function addSecondPython(toy: Toy, file: string, flags = '', args = ''): Promise<void> {
   const port = await freePort();
   toy.env.PY2_PORT = String(port);
   fs.mkdirSync(path.join(toy.dir, path.dirname(file)), { recursive: true });
@@ -150,7 +150,7 @@ async function addSecondPython(toy: Toy, file: string, flags = ''): Promise<void
        expect((await request.get('http://127.0.0.1:${port}/api/used')).status()).toBe(200);
      });`,
   );
-  const command = `"$TOY_PYTHON" ${flags} ${file}`;
+  const command = `"$TOY_PYTHON" ${flags} ${file} ${args}`;
   addWebServer(toy, `{ command: ${JSON.stringify(command)}, url: 'http://127.0.0.1:${port}', reuseExistingServer: false }`);
   commit(toy);
 }
@@ -858,16 +858,51 @@ test("a server without our hook that imports another component's code leaves tha
   assertNotMeasured(await run(toy, inspect(toy)), 'py/coverage-py', /without our hook/);
 });
 
-test('a Python process without our hook outside every source root is noted and blocks nothing', async () => {
+test('a server without our hook outside every source root blocks Python, and the reason says which and why', async () => {
   const toy = await makeToy('toy-webserver');
   await addPython(toy);
-  await addSecondPython(toy, 'stubs/stub.py', '-I');
-  toy.env.PYTHONDONTWRITEBYTECODE = '1';
+  await addSecondPython(toy, 'manage.py', '-I -B', 'runserver');
   const result = await run(toy, inspect(toy));
-  assertMeasured(result, 'py/coverage-py');
-  assert.match(result.collectors['py/coverage-py']!.note ?? '', /without our hook.*not measured.*stubs\/stub\.py/);
-  assert.match(result.stderr, /stubs\/stub\.py/);
+  assertNotMeasured(result, 'py/coverage-py', /without our hook.*python[\d.]* manage\.py.*started with -I/);
 });
+
+test('a server whose PYTHONPATH a script replaces is named as the one without our hook', async () => {
+  const toy = await makeToy('toy-webserver');
+  await addPython(toy);
+  await addSecondPython(toy, 'tools/other.py');
+  fs.writeFileSync(path.join(toy.dir, 'serve.sh'), 'PYTHONPATH=tools exec "$TOY_PYTHON" tools/other.py\n');
+  edit(path.join(toy.dir, 'playwright.config.js'), JSON.stringify('"$TOY_PYTHON"  tools/other.py '), '"sh serve.sh"');
+  commit(toy);
+  const result = await run(toy, inspect(toy));
+  assertNotMeasured(result, 'py/coverage-py', /without our hook.*tools\/other\.py.*PYTHONPATH/);
+});
+
+/** A Python program without the hook that starts the toy's server with it, and passes on the signal that stops it. */
+function writeStarter(toy: Toy, file: string): void {
+  fs.mkdirSync(path.dirname(path.join(toy.dir, file)), { recursive: true });
+  fs.writeFileSync(
+    path.join(toy.dir, file),
+    'import signal, subprocess, sys\n' +
+      'child = subprocess.Popen(["/bin/sh", "-c", "\\"$TOY_PYTHON\\" py/server.py; true"])\n' +
+      'signal.signal(signal.SIGTERM, lambda *a: None)\n' +
+      'child.wait()\n',
+  );
+}
+
+for (const [what, file] of [
+  ['the parent of a hooked process', 'runner.py'],
+  ['honcho', 'tools/honcho'],
+] as const) {
+  test(`a Python process without our hook that is ${what} blocks nothing`, async () => {
+    const toy = await makeToy('toy-webserver');
+    await addPython(toy, { command: `"$TOY_PYTHON" -I -B ${file}` });
+    writeStarter(toy, file);
+    commit(toy);
+    const result = await run(toy, inspect(toy));
+    assertMeasured(result, 'py/coverage-py');
+    assert.equal(result.collectors['py/coverage-py']!.note, undefined);
+  });
+}
 
 /** A component that is only a library: `shared/util.py`, which `file` is made to import. */
 function addSharedLibrary(toy: Toy, file: string): void {

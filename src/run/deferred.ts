@@ -12,7 +12,7 @@ import { redact } from '../check/redact.js';
 import { isPython } from './collectors.js';
 import { childEnv, offlineEnv, type ChildRun } from './env.js';
 import { kill } from './processes.js';
-import { judge, type PythonProcess } from './pythonProcesses.js';
+import { judge, type PythonArguments, type PythonProcess } from './pythonProcesses.js';
 
 export interface Project {
   /** The repo's root. */
@@ -233,6 +233,13 @@ export function pythonNotes({ markDir }: PythonSettings): { unsaved: boolean; pr
   };
 }
 
+/** A Python process of a `webServer` group, as the preload noted it. */
+export interface SeenPython extends PythonProcess, PythonArguments {
+  program: string;
+  /** Its PYTHONPATH no longer had our hook's folder. */
+  lostPath: boolean;
+}
+
 /**
  * What the hooked processes vouch for. `seen` are the Python processes of the `webServer` groups. One with no start
  * note ran without the hook. `complete` is false when the processes could not be listed, so such a one may be missed.
@@ -240,9 +247,9 @@ export function pythonNotes({ markDir }: PythonSettings): { unsaved: boolean; pr
 export function judgePython(
   project: Project,
   settings: PythonSettings,
-  seen: (PythonProcess & { pid: number })[],
+  seen: SeenPython[],
   complete: boolean,
-): { blocked: boolean; ran: Set<string>; notes: Map<string, string> } {
+): { blocked?: string; ran: Set<string>; notes: Map<string, string> } {
   const { processes } = pythonNotes(settings);
   const real = (file: string) => {
     try {
@@ -260,30 +267,30 @@ export function judgePython(
     name,
     roots: sourceRoots.map((source) => real(path.resolve(project.root, source))),
   }));
-  const hooked = processes.map(({ files, main }) => {
+  const hooked = processes.map(({ pid, files, main }) => {
     const mains = [main.module, main.script].flatMap((file) => (file ? [real(file)] : []));
     const script = main.script && shown(real(main.script));
     const name = main.target ? redact(main.target) : (script ?? 'a Python process');
-    return { name, mains, cwd: main.cwd ? real(main.cwd) : undefined, files: files.map(real) };
+    return { pid, name, mains, cwd: main.cwd ? real(main.cwd) : undefined, files: files.map(real) };
   });
-  const pids = new Set(processes.map((p) => p.pid));
-  const unhooked = seen
-    .filter(({ pid }) => !pids.has(pid))
-    .map(({ script, cwd }) => ({ script: script === undefined ? undefined : real(script), cwd: cwd && real(cwd) }));
-  const { blocked, outside, ran } = judge(components, hooked, unhooked);
-
-  const aside = outside.length
-    ? `A Python process of a webServer ran without our hook and was not measured: ${[...new Set(outside.map(shown))].join(', ')}.`
-    : undefined;
+  const { unvouched, ran } = judge(components, hooked, seen);
+  const without = unvouched.slice(0, 3).map(({ program, runs, script, flag, lostPath }) => {
+    const what = [redact(program), script ? shown(real(script)) : runs && redact(runs)].filter(Boolean).join(' ');
+    const why = flag ? `it was started with ${flag}` : lostPath ? 'its PYTHONPATH was replaced' : undefined;
+    return why ? `${what} (${why})` : what;
+  });
+  const blocked = without.length
+    ? `A Python process of a webServer ran without our hook: ${[...new Set(without)].join(', ')}. It may have run code ` +
+      'of this component, so the data cannot be shown to be complete.'
+    : complete
+      ? undefined
+      : 'The processes of the web servers could not be listed, so one without our hook could not be seen.';
   const notes = new Map<string, string>();
   for (const [component, { own, servers }] of ran) {
-    const imported = own
-      ? undefined
-      : `No Python server of its own was seen. What is counted is what ran inside ${servers.slice(0, 3).join(', ')}.`;
-    const note = [imported, aside].filter(Boolean).join(' ');
-    if (note) notes.set(component, note);
+    if (own) continue;
+    notes.set(component, `No Python server of its own was seen. What is counted is what ran inside ${servers.slice(0, 3).join(', ')}.`);
   }
-  return { blocked: blocked || !complete, ran: new Set(ran.keys()), notes };
+  return { blocked, ran: new Set(ran.keys()), notes };
 }
 
 /** coverage.py's version, and the concurrency the project's own settings ask of it, if it is one we must pass on. */

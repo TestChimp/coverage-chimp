@@ -65,9 +65,9 @@ test('a node server is measured only when the process that was read is the one t
 
 test('a Python result needs every server hooked and one of them to have run the code', () => {
   const ran = { ...evidence, serverCodeRan: new Set(['py']) };
-  const python = { blocked: false, ran: new Set(['py']), notes: new Map([['py', 'a note']]) };
+  const python = { blocked: undefined as string | undefined, ran: new Set(['py']), notes: new Map([['py', 'a note']]) };
   const only = (change: Partial<typeof python>) => collectorResults(project, { ...ran, python: { ...python, ...change } })[2]!;
-  assert.match(only({ blocked: true }).reason!, /without our hook/);
+  assert.match(only({ blocked: 'ran without our hook' }).reason!, /without our hook/);
   assert.match(only({ ran: new Set() }).reason!, /ran none of the code/);
   assert.equal(only({}).status, 'measured');
   assert.equal(only({}).note, 'a note');
