@@ -1,7 +1,7 @@
 /** What of a start command and of an address is ever shown. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addressOnly, commandSummary, redact } from '../src/check/redact.ts';
+import { addressOnly, commandSummary, edge, redact } from '../src/check/redact.ts';
 
 test('of a start command only the program and what it runs are shown', () => {
   const shown: [string, string][] = [
@@ -39,4 +39,28 @@ test('a secret in a message is masked and its field keeps its name', () => {
   assert.equal(redact('X-Api-Key: abc123secret'), 'X-Api-Key: <redacted>');
   assert.equal(redact('{"token":"tok-plain-9","a":1}'), '{"token":<redacted>,"a":1}');
   assert.equal(redact('DB_PASSWORD=hunter2 failed'), 'DB_PASSWORD=<redacted> failed');
+});
+
+test('the passwords of -u, NAME=value and mysql -p are masked in any text', () => {
+  for (const [text, expected] of [
+    ['Command failed: curl -u bob:hunter2pw x', 'Command failed: curl -u <redacted> x'],
+    ['Command failed: DB_PASS=hunter2pw ./seed.sh', 'Command failed: DB_PASS=<redacted> ./seed.sh'],
+    ['PGPASS=hunter2pw PWD_ADMIN=hunter2pw psql', 'PGPASS=<redacted> PWD_ADMIN=<redacted> psql'],
+    ['mysql -h db -pHunter2 -e 1', 'mysql -h db -p<redacted> -e 1'],
+    ['post hooks.slack.com/services/T00/B00/s3cretpath', 'post hooks.slack.com/<redacted>'],
+    ['PORT=3000 NODE_ENV=test --inspect=127.0.0.1:9229 next start -p 3000', 'PORT=3000 NODE_ENV=test --inspect=127.0.0.1:9229 next start -p 3000'],
+  ]) {
+    assert.equal(redact(text!), expected);
+    assert.equal(redact(expected!), expected);
+  }
+});
+
+test('at the output edge every string is masked, and our own paths and ids are not', () => {
+  const commit = 'a1b2c3d4e5'.repeat(4);
+  const runDir = '/home/u/.coverage-chimp/runs/run_2026-12-29_0123456789abcdef0123456789';
+  const out = edge();
+  const value = out.value({ runDir, commit, batchId: commit, nested: [{ reason: `DB_PASS=hunter2pw in ${runDir}` }] });
+  assert.deepEqual(value, { runDir, commit, batchId: commit, nested: [{ reason: `DB_PASS=<redacted> in ${runDir}` }] });
+  assert.equal(out.text(`Files are in ${runDir}\n-u bob:hunter2pw`), `Files are in ${runDir}\n-u <redacted>`);
+  assert.equal(out.text('x'.repeat(5000)).length, 5000);
 });

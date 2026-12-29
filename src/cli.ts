@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { check } from './check/index.js';
 import { describe } from './check/print.js';
-import { redact } from './check/redact.js';
+import { edge } from './check/redact.js';
 import { CliError } from './errors.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
 import { defaultRunsDir } from './run/runDir.js';
@@ -101,9 +101,12 @@ function failure(result: RunResult): string | undefined {
 async function main(argv: string[]): Promise<number> {
   const split = argv.indexOf('--');
   const json = (split < 0 ? argv : argv.slice(0, split)).includes('--json');
+  // Everything said after this passes through `out`; only the fixed usage text does not.
+  const out = edge();
   const report = (value: object) => {
-    if (json) process.stdout.write(`${JSON.stringify(value)}\n`);
+    if (json) process.stdout.write(`${JSON.stringify(out.value(value))}\n`);
   };
+  const say = (text: string) => process.stderr.write(out.text(text));
   if (argv[0] === '--help' || argv[0] === '-h') {
     process.stdout.write(`${USAGE}\n`);
     return 0;
@@ -114,10 +117,11 @@ async function main(argv: string[]): Promise<number> {
     const checked = await check(command.testsDir, { ...command, forRun: command.name === 'run' });
     if (command.name === 'check') {
       report(checked);
-      if (!command.json) process.stdout.write(describe(checked));
+      if (!command.json) process.stdout.write(out.text(describe(out.value(checked))));
       return checked.ok ? 0 : 1;
     }
-    for (const warning of checked.urlWarnings) process.stderr.write(`${warning}\n`);
+    out.value(checked);
+    for (const warning of checked.urlWarnings) say(`${warning}\n`);
     const [problem] = checked.problems;
     if (problem) throw new CliError(checked.problems.map((p) => p.message).join('\n'), problem.exitCode);
     // What was typed wins over what was worked out, for the same app or inspector port.
@@ -138,12 +142,13 @@ async function main(argv: string[]): Promise<number> {
     const how = { '--inspect': 'given with --inspect', 'running-app': 'the app already running', config: 'worked out from the config' };
     for (const i of inspectors) {
       const whose = i.component ? `${i.component}, ` : '';
-      process.stderr.write(`Inspector: ${whose}app port ${i.appPort}, inspector port ${i.inspectorPort} (${how[i.from as keyof typeof how]}).\n`);
+      say(`Inspector: ${whose}app port ${i.appPort}, inspector port ${i.inspectorPort} (${how[i.from as keyof typeof how]}).\n`);
     }
     const workedOut = new Set(inspectors.filter((i) => i.from !== '--inspect').map((i) => i.inspectorPort));
     const noPort = new Map(checked.inspectUnresolved.flatMap((u) => (u.inspectorPort ? [[u.inspectorPort, u.reason]] : [])));
     const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json });
     const error = failure(result);
+    out.value({ runDir: path.resolve(command.runDir), batchId: result.batchId, collectorLog: result.collectorLog });
     report({
       ok: !error,
       ...(error && { error }),
@@ -159,17 +164,17 @@ async function main(argv: string[]): Promise<number> {
       ...(process.env.COVERAGE_CHIMP_KEEP_RAW === '1' && { collectorLog: result.collectorLog }),
     });
     for (const { component, type, reason, note } of result.collectors) {
-      if (reason) process.stderr.write(`\n${component} (${type}) was not measured. ${reason}\n`);
-      if (note) process.stderr.write(`\nNote on ${component} (${type}): ${note}\n`);
+      if (reason) say(`\n${component} (${type}) was not measured. ${reason}\n`);
+      if (note) say(`\nNote on ${component} (${type}): ${note}\n`);
     }
-    process.stderr.write(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
+    say(`\n${error ?? 'Run finished.'} Files are in ${path.resolve(command.runDir)}\n`);
     if (result.interrupted) return 130;
     return error ? 1 : 0;
   } catch (error) {
     const known = error instanceof CliError;
-    const message = known ? error.message : `Could not run: ${redact((error as Error).message, 2000)}`;
+    const message = known ? error.message : `Could not run: ${(error as Error).message.slice(0, 2000)}`;
     report({ ok: false, error: message });
-    process.stderr.write(`${message}\n`);
+    say(`${message}\n`);
     return known ? error.exitCode : 1;
   }
 }

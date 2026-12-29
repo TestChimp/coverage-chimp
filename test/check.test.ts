@@ -664,6 +664,51 @@ test('headers, tokens and passwords in start commands and addresses are never pr
   }
 });
 
+const SECRETS = ['abc123secret', 'tok-plain-9', 'Hunter2', 's3cretpath', 'hunter2pw'];
+const FAILED = [
+  'Command failed: curl -H "X-Api-Key: abc123secret"',
+  `curl --data '{"token":"tok-plain-9"}'`,
+  'mysql -pHunter2',
+  'curl https://hooks.slack.com/services/T00/B00/s3cretpath',
+  'notify hooks.slack.com/services/T00/B00/s3cretpath',
+  'curl -u bob:hunter2pw http://127.0.0.1:1',
+  'DB_PASS=hunter2pw ./seed.sh',
+  'PGPASS=hunter2pw PWD_ADMIN=hunter2pw psql',
+].join(' ; ');
+
+test('no secret of an error gets out on any path: problem, warning, test errors or wrong usage', async () => {
+  const toy = await makeToy('toy-cjs');
+  const clean = (result: { stdout: string; stderr: string }, how: string) => {
+    for (const secret of SECRETS) assert.ok(!(result.stdout + result.stderr).includes(secret), `${how}: ${secret}`);
+  };
+  const thrown = `throw new Error(${JSON.stringify(FAILED)});\n`;
+  // A test file that cannot load: a warning and the test errors.
+  write(toy, 'tests/broken.spec.js', thrown);
+  commit(toy);
+  for (const extra of [['--json'], []]) {
+    const result = await chimp(['check', '--tests', toy.dir, ...extra], toy.env);
+    clean(result, `warning ${extra}`);
+    assert.match(result.stdout, /Command failed.*<redacted>/);
+  }
+  // A config that cannot load: a problem, which run repeats as its error.
+  write(toy, 'playwright.config.js', thrown);
+  commit(toy);
+  for (const name of ['check', 'run']) {
+    for (const extra of [['--json'], []]) {
+      const args = [name, '--tests', toy.dir, ...extra];
+      const result = name === 'run' ? await runToy(toy, extra) : await chimp(args, toy.env);
+      clean(result, `${name} ${extra}`);
+      assert.match(result.stdout + result.stderr, /Command failed.*<redacted>/);
+    }
+  }
+  // What was typed is echoed when it is wrong.
+  for (const typed of ['--DB_PASS=hunter2pw', '--token=tok-plain-9']) {
+    const result = await chimp(['check', typed, '--json'], toy.env);
+    assert.equal(result.code, 2);
+    clean(result, typed);
+  }
+});
+
 test('a baseURL given to a context or to test.extend counts like one set with test.use', async () => {
   const toy = await makeToy('toy-cjs');
   write(toy, 'tests/toy.spec.js', `const base = require('@playwright/test').test;

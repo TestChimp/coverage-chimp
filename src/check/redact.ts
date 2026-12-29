@@ -1,8 +1,12 @@
 /**
  * What of the user's project is shown. A start command is never shown in full, only its program and what it runs, and of
- * an address only the scheme, host and port. Other text, such as an error message, can still hold secrets: everything of
- * theirs goes through `redact`, which removes more than it has to rather than less.
+ * an address only the scheme, host and port. Other text, such as an error message, can still hold secrets: everything
+ * that is printed or put in JSON goes through `edge`, which removes more than it has to rather than less.
  */
+
+/** Settings whose value says how to start something and is never a secret. */
+const HARMLESS = /^(NODE_ENV|NODE_OPTIONS|PYTHONPATH|CI|HOST|HOSTNAME|PORT|\w*_PORT|\w*_ENV)$/i;
+const PLAIN_VALUE = /^(\d*|true|false|\$\{?\w+\}?|["']\$\{?\w+\}?["'])$/i;
 
 const SECRET_NAME = 'key|token|secret|passw|passwd|password|auth|cookie|credential|header';
 const VALUE = `("[^"]*"|'[^']*'|[^\\s,;&|}\\]]+)`;
@@ -22,6 +26,16 @@ const RULES: [RegExp, string | ((...found: string[]) => string)][] = [
   // A named value: the name stays.
   [new RegExp(`((?:^|[^\\w-])["']?[\\w-]*(?:${SECRET_NAME})[\\w-]*["']?\\s*[:=]\\s*)(?!<redacted>)${VALUE}`, 'gi'), '$1<redacted>'],
   [new RegExp(`((?:^|\\s)--?[\\w-]*(?:${SECRET_NAME}|user)[\\w-]*\\s+)${VALUE}`, 'gi'), '$1<redacted>'],
+  // A user and password given to a program, and the password written onto MySQL's -p.
+  [new RegExp(`((?:^|\\s)-u\\s+)${VALUE}`, 'g'), '$1<redacted>'],
+  [/(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n;|&]*?\s-p)[^\s'"`;|&]+/g, '$1<redacted>'],
+  // The path of a Slack webhook is its password, also without a scheme.
+  [/(\bhooks\.slack\.com\/)services\/[^\s'"`<>]+/gi, '$1<redacted>'],
+  // NAME=value, as in front of a command.
+  [
+    new RegExp(`(^|[\\s;&|("'])([A-Za-z_]\\w*)=${VALUE}`, 'g'),
+    (all, before, name, value) => (HARMLESS.test(name!) || PLAIN_VALUE.test(value!) ? all! : `${before}${name}=<redacted>`),
+  ],
   // Things shaped like a key, wherever they are.
   [/\b(sk|pk|rk)[-_][A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bxox[abprs]-[A-Za-z0-9-]{8,}|\bAKIA[0-9A-Z]{16}|\beyJ[\w-]{8,}\.[\w.-]+/g, '<redacted>'],
   [/\b(?=[A-Za-z0-9_+-]*\d)(?=[A-Za-z0-9_+-]*[A-Za-z])[A-Za-z0-9_+-]{32,}/g, '<redacted>'],
@@ -31,9 +45,55 @@ const RULES: [RegExp, string | ((...found: string[]) => string)][] = [
 const LIMIT = 500;
 
 export function redact(text: string, limit = LIMIT): string {
-  let out = text.slice(0, 4 * limit);
-  for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement as string);
+  const out = masked(text.slice(0, 4 * limit));
   return out.length > limit ? `${out.slice(0, limit - 3)}...` : out;
+}
+
+function masked(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement as string);
+  return out;
+}
+
+/** Keys whose value is a path on this machine or an id, which a rule for long keys would take for one. */
+const OURS = new Set([
+  'runDir', 'testsDir', 'repoRoot', 'configFile', 'collectorLog', 'jacocoPath', 'interpreter', 'cwd', 'file',
+  'uncommittedSourceFiles', 'commit', 'batchId',
+]);
+
+/**
+ * The one way out: what is printed or put in JSON passes through here, whether it came from the user's config,
+ * commands, environment or Playwright's errors. A value seen under one of `OURS` is left as it is, also inside text.
+ */
+export function edge() {
+  const kept = new Set<string>();
+  const keep = (value: unknown, ours: boolean): void => {
+    // A short one needs no protection, and would cut up what is around it.
+    if (typeof value === 'string') {
+      if (ours && value.length >= 8) kept.add(value);
+    } else if (value && typeof value === 'object') {
+      for (const [key, inner] of Object.entries(value)) keep(inner, OURS.has(key) || (ours && Array.isArray(value)));
+    }
+  };
+  const text = (said: string): string => {
+    const ours = [...kept].sort((a, b) => b.length - a.length);
+    let out = said;
+    ours.forEach((value, i) => (out = out.split(value).join(`\0${i}\0`)));
+    return masked(out).replace(/\0(\d+)\0/g, (all, i) => ours[Number(i)] ?? all);
+  };
+  const copy = (value: unknown): unknown => {
+    if (typeof value === 'string') return text(value);
+    if (Array.isArray(value)) return value.map(copy);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, copy(inner)]));
+  };
+  return {
+    text,
+    value: <T>(value: T): T => {
+      keep(value, false);
+      return copy(value) as T;
+    },
+  };
 }
 
 /** Host and port of what follows the scheme: no user, password, path, query or fragment. */

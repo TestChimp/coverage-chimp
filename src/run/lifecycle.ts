@@ -1,4 +1,5 @@
 /** One measured run: collector up, Playwright to the end, collector down, raw data deleted. */
+import { edge } from '../check/redact.js';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -277,7 +278,7 @@ function everyStep(steps: (() => void)[]): void {
     try {
       step();
     } catch (error) {
-      process.stderr.write(`Could not clean up: ${(error as Error).message}\n`);
+      process.stderr.write(edge().text(`Could not clean up: ${(error as Error).message}\n`));
     }
   }
 }
