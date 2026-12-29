@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  CLI, ROOT, addSlowSpec, addSpy, alive, bodies, chimp, counts, descendants, git, makeToy, readLog, readOut, runToy, start,
+  CLI, ROOT, addSlowSpec, addSpy, alive, bodies, chimp, counts, descendants, git, makeToy, plainRun, readLog, readOut, runToy, start,
   tempDir, until, withServer, type Toy,
 } from './helpers.ts';
 
@@ -379,7 +379,43 @@ test('a run in a partial clone fetches nothing, not even an object that is missi
   Object.assign(toy.env, { GIT_CONFIG_GLOBAL: settings, GIT_CONFIG_NOSYSTEM: '1' });
   await withServer(toy, async () => {
     const result = await runToy(toy);
-    assert.deepEqual(readOut(toy, 'git.json'), { read: false, env: ['1', 'file', '0'] }, result.stdout + result.stderr);
+    assert.deepEqual(readOut(toy, 'git.json'), { read: false, env: ['1', null, null] }, result.stdout + result.stderr);
     assert.equal(objects(), before, result.stdout + result.stderr);
+  });
+});
+
+test("a suite that fetches in its own run does so as it would without us", async () => {
+  const toy = await makeToy('toy-cjs');
+  const bare = path.join(tempDir(), 'remote.git');
+  git(toy.dir, 'clone', '-q', '--bare', toy.dir, bare);
+  fs.writeFileSync(
+    path.join(toy.dir, 'setup-git.js'),
+    `const { spawnSync } = require('child_process');
+     const fs = require('fs');
+     module.exports = () => {
+       const run = (...args) => {
+         const { status, stdout, stderr } = spawnSync('git', args, { encoding: 'utf8' });
+         return { status, stdout, stderr };
+       };
+       fs.writeFileSync(process.env.TOY_OUT + '/remotes.json', JSON.stringify({
+         file: run('ls-remote', ${JSON.stringify(`file://${bare}`)}),
+         // Nothing listens there, so no network is needed for it to fail in the same way each time.
+         https: run('-c', 'protocol.allow=always', 'ls-remote', 'https://127.0.0.1:1/repo.git'),
+         env: [process.env.GIT_ALLOW_PROTOCOL || null, process.env.GIT_TERMINAL_PROMPT || null],
+       }));
+     };`,
+  );
+  const config = path.join(toy.dir, 'playwright.config.js');
+  fs.appendFileSync(config, "module.exports.globalSetup = './setup-git.js';\n");
+  delete toy.env.GIT_ALLOW_PROTOCOL;
+  delete toy.env.GIT_TERMINAL_PROMPT;
+  await withServer(toy, async () => {
+    await plainRun(toy);
+    const without = readOut(toy, 'remotes.json');
+    assert.equal(without.file.status, 0, without.file.stderr);
+    assert.match(without.https.stderr, /127\.0\.0\.1/);
+    fs.rmSync(path.join(toy.out, 'remotes.json'));
+    const result = await runToy(toy);
+    assert.deepEqual(readOut(toy, 'remotes.json'), without, result.stdout + result.stderr);
   });
 });
