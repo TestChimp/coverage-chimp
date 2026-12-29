@@ -505,8 +505,9 @@ test('when no call is left and some could not be read or placed, API calls are n
     const reason = found.status === 'not_measured' ? found.reason : '';
     assert.match(reason, new RegExp(`\\b${unknown}\\b.*where they went.*\\b${unreadable}\\b.*could not be read`));
   }
-  // Calls that are dropped because they are not the app's are a result, and so is a call that is left.
-  assert.equal(result([asset, other]).status, 'measured');
+  // A static file that is dropped is no call, and a call that is left is a result.
+  assert.equal(result([asset]).status, 'measured');
+  assert.equal(result([other, call('/a')]).status, 'measured');
   assert.equal(result([unread, call('/a')]).status, 'measured');
 });
 
@@ -529,4 +530,54 @@ test('me, self and current after users, accounts and profiles stay, since they n
   }
   assert.equal(templatePath('/teams/me'), '/teams/{id}');
   assert.equal(templatePath('/customers/current'), '/customers/{id}');
+});
+
+test('when every call went to another origin, API calls are not measured, with the count and the hosts', () => {
+  const to = (origin: string) => call('/private/path?q=secret', { origin });
+  const found = apiResult(
+    { status: 'measured' },
+    [upload([to('http://127.0.0.1:8000'), to('http://localhost:8000'), to('https://user:pw@api.example.com/x?k=1')])],
+    null,
+    [APP],
+  );
+  assert.equal(found.status, 'not_measured', JSON.stringify(found));
+  const reason = found.status === 'not_measured' ? found.reason : '';
+  assert.match(reason, /\b3\b.*http:\/\/localhost:8000.*https:\/\/api\.example\.com:443.*--api-origin <url>/);
+  assert.doesNotMatch(reason, /private|secret|user|pw@|k=1/);
+  const many = Array.from({ length: 40 }, (_, i) => to(`https://a-rather-long-host-name-${i}.example.com`));
+  const long = apiResult({ status: 'measured' }, [upload(many)], null, [APP]);
+  const said = long.status === 'not_measured' ? long.reason : '';
+  assert.ok(said.length < 500 && /and \d+ more/.test(said) && said.includes('--api-origin'), said);
+});
+
+test('--api-origin makes calls to an API on another port the app\'s; without it they are not measured, never 0', async () => {
+  const toy = await makeToy('toy-cjs');
+  const other = await makeToy('toy-cjs');
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'toy.spec.js'),
+    `const { test, expect } = require('@playwright/test');
+     test('page', async ({ page }) => { await page.goto('/'); });
+     test('api elsewhere', async ({ request }) => {
+       expect((await request.get(process.env.OTHER_API + '/api/hello')).status()).toBe(200);
+     });`,
+  );
+  const api = `http://127.0.0.1:${other.env.APP_PORT}`;
+  toy.env.OTHER_API = api;
+  await withServer(other, () =>
+    withServer(toy, async () => {
+      const bundle = async (extra: string[]) => {
+        const run = await runToy(toy, extra);
+        assert.equal(run.code, 0, run.stderr);
+        return JSON.parse(fs.readFileSync(path.join(toy.runDir, 'bundle.json'), 'utf8'));
+      };
+      const without = await bundle([]);
+      assert.equal(without.api.status, 'not_measured', JSON.stringify(without.api));
+      assert.ok(without.api.reason.includes(`http://localhost:${other.env.APP_PORT}`), without.api.reason);
+      const named = await bundle(['--api-origin', 'https://unused.example.com', '--api-origin', api]);
+      assert.deepEqual([named.api.status, named.api.calls.length], ['measured', 1], JSON.stringify(named.api));
+    }),
+  );
+  const bad = await runToy(toy, ['--api-origin', 'localhost:8000']);
+  assert.equal(bad.code, 2, bad.stderr);
+  assert.match(bad.stderr, /--api-origin needs/);
 });

@@ -238,7 +238,12 @@ const sorted = (values: Iterable<string>) => [...values].sort(byText);
 const sortedEnums = (enums: Names['enums']) => sorted(enums.keys()).map((key) => enums.get(key)!);
 const none = (): Names => ({ fields: new Set(), enums: new Map() });
 
-export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): { calls: ApiCall[]; dropped: Dropped } {
+export function stripCallsCounted(
+  raw: Iterable<Upload>,
+  spec: SpecDoc | null,
+  origins: string[],
+): { calls: ApiCall[]; dropped: Dropped; otherOrigins: string[] } {
+  const others = new Set<string>();
   const app = new Set(origins.flatMap((origin) => originOf(origin) ?? []));
   const dropped: Dropped = { otherOrigin: 0, unknownOrigin: 0, staticFile: 0, unreadable: 0 };
   const groups = new Map<string, Group>();
@@ -258,6 +263,7 @@ export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, o
       const origin = originOf(i.origin ?? whole?.origin);
       if (!origin || !app.has(origin)) {
         dropped[origin ? 'otherOrigin' : 'unknownOrigin']++;
+        if (origin) others.add(origin);
         continue;
       }
       const [before = '', query = ''] = (whole ? whole.pathname + whole.search : i.endpoint).split('#')[0]!.split(/\?(.*)/s);
@@ -317,7 +323,7 @@ export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, o
       responseFields: sorted(response.fields),
       responseEnums: sortedEnums(response.enums),
     }));
-  return { calls, dropped };
+  return { calls, dropped, otherOrigins: sorted(others) };
 }
 
 export function stripCalls(raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): ApiCall[] {
@@ -328,18 +334,31 @@ export type ApiResult =
   | { status: 'measured'; calls: ApiCall[]; dropped: Dropped }
   | { status: 'not_measured'; reason: string };
 
+/** As many as fit in a reason, which may not be long. */
+function listed(hosts: string[]): string {
+  let shown = 1;
+  while (shown < hosts.length && hosts.slice(0, shown + 1).join(', ').length <= 150) shown++;
+  const more = hosts.length - shown;
+  return hosts.slice(0, shown).join(', ') + (more ? ` and ${more} more` : '');
+}
+
 /** What the report may say of API calls. An empty list means the tests made none, so nothing else may give one. */
 export function apiResult(capture: ApiCapture, raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): ApiResult {
   if (capture.status !== 'measured') return capture;
-  const { calls, dropped } = stripCallsCounted(raw, spec, origins);
-  const { unknownOrigin, unreadable } = dropped;
-  if (!calls.length && (unknownOrigin || unreadable)) {
+  const { calls, dropped, otherOrigins } = stripCallsCounted(raw, spec, origins);
+  const { otherOrigin, unknownOrigin, unreadable } = dropped;
+  const lost = `${unknownOrigin} did not say where they went and ${unreadable} could not be read.`;
+  if (!calls.length && otherOrigin) {
     return {
       status: 'not_measured',
       reason:
-        `No captured API call can be reported: ${unknownOrigin} did not say where they went and ` +
-        `${unreadable} could not be read.`,
+        `No captured API call went to an address known to be the app's: ${otherOrigin} went to ${listed(otherOrigins)}. ` +
+        'If your API is at one of these, run again with --api-origin <url>.' +
+        (unknownOrigin || unreadable ? ` Also, ${lost}` : ''),
     };
+  }
+  if (!calls.length && (unknownOrigin || unreadable)) {
+    return { status: 'not_measured', reason: `No captured API call can be reported: ${lost}` };
   }
   return { status: 'measured', calls, dropped };
 }

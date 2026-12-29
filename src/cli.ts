@@ -28,6 +28,7 @@ upload sends the report of a run, the latest one if none is named, after you say
   --allow-remote                         go ahead although the tests run against another machine
   --inspect <app port>:<inspector port>  only if check cannot work out a server's port (repeat for more servers)
   --python <path>                        the Python that has coverage.py
+  --api-origin <url>                     an address of your API, if not the app's own (repeat for more)
   --next-browser-maps                    browser source maps for a "next build" inside the run`;
 
 /** `upload` and `delete`, which need no project. */
@@ -72,6 +73,7 @@ interface Command {
   json: boolean;
   inspect: { appPort: number; inspectorPort: number }[];
   python?: string;
+  apiOrigins: string[];
   nextBrowserMaps: boolean;
 }
 
@@ -89,6 +91,7 @@ function parse(argv: string[]): Command {
         json: { type: 'boolean' },
         inspect: { type: 'string', multiple: true },
         python: { type: 'string' },
+        'api-origin': { type: 'string', multiple: true },
         'next-browser-maps': { type: 'boolean' },
         'allow-remote': { type: 'boolean' },
       },
@@ -108,6 +111,7 @@ function parse(argv: string[]): Command {
     json: !!values.json,
     inspect: (values.inspect ?? []).map(parseInspect),
     python: values.python,
+    apiOrigins: (values['api-origin'] ?? []).map(parseApiOrigin),
     nextBrowserMaps: !!values['next-browser-maps'],
   };
 }
@@ -116,6 +120,14 @@ function parseInspect(value: string): { appPort: number; inspectorPort: number }
   const [, appPort, inspectorPort] = /^(\d{1,5}):(\d{1,5})$/.exec(value) ?? [];
   if (!appPort) throw new CliError(`--inspect needs <app port>:<inspector port>, not "${value}".\n${USAGE}`, 2);
   return { appPort: Number(appPort), inspectorPort: Number(inspectorPort) };
+}
+
+function parseApiOrigin(value: string): string {
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) {
+    throw new CliError(`--api-origin needs an address such as http://localhost:8000, not "${value}".\n${USAGE}`, 2);
+  }
+  return url.origin;
 }
 
 function defaultRunDir(): string {
@@ -221,7 +233,11 @@ async function main(argv: string[]): Promise<number> {
         collectors: result.collectors,
         apiCapture: result.apiCapture,
         // A server that is measured is the app too, such as an API that the tests also call directly.
-        origins: [...appOrigins(checked), ...inspect.map(({ appPort }) => `http://127.0.0.1:${appPort}`)],
+        origins: [
+          ...appOrigins(checked),
+          ...inspect.map(({ appPort }) => `http://127.0.0.1:${appPort}`),
+          ...command.apiOrigins,
+        ],
         blindSpots: checked.blindSpots,
         cliVersion: version(),
         createdAt: new Date().toISOString(),

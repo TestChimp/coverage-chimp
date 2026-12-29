@@ -60,6 +60,7 @@ coverage-chimp delete <report id>
 |---|---|
 | `--inspect <app port>:<inspector port>` | A Node server you started yourself. Start it with `--inspect=127.0.0.1:<inspector port>`. Repeat for more servers |
 | `--python <path>` | `check`: the Python that has coverage.py |
+| `--api-origin <url>` | `run`: your API is on an address that is neither your base URL nor a `webServer` URL, for example `http://localhost:8000`. Calls to it count as your app's. Repeat for more |
 | `--next-browser-maps` | Browser source maps for a `next build` that happens inside the run |
 | `--allow-remote` | Run although the tests point at another machine |
 | `--run-dir <folder>` | Write the run somewhere else, outside the repo |
@@ -133,7 +134,10 @@ Browser and API
   API calls.
 * Full page loads and normal form posts are not counted as API calls.
 * Path parts that might be ids or private values are replaced, so `/users/signup` can show as `/users/{id}`.
-* Calls to other hosts are left out. Without an API spec there are no field names or enum values.
+* Calls to other hosts are left out; name your API's address with `--api-origin` if it is one of them. When no other
+  call is left, API calls are shown as not measured, with the scheme, host and port of those addresses, also in the
+  uploaded report.
+* Without an API spec there are no field names or enum values.
 
 Other
 
