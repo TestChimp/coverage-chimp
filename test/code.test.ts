@@ -506,3 +506,49 @@ test('a release with many tags on one commit takes one start point, so each rele
   assert.deepEqual(tags.map((p) => p.sha), [...releases].reverse());
   assert.deepEqual(tags.map((p) => p.label), ['pkg9-v1.2.0', 'pkg9-v1.1.0', 'pkg9-v1.0.0']);
 });
+
+const use = (call: string) => `app.use((req, res, next) => {\n  ${call}();\n  next();\n});\n`;
+
+async function sinceEdit(before: Record<string, string>, after: Record<string, string>) {
+  const repo = makeRepo();
+  for (const [file, text] of Object.entries(before)) repo.write(file, text);
+  const base = repo.commit(3);
+  for (const file of Object.keys(before)) if (!(file in after)) fs.rmSync(path.join(repo.dir, file));
+  for (const [file, text] of Object.entries(after)) repo.write(file, text);
+  repo.commit(1);
+  const result = await changesSince(repo.dir, [point(base)], 60_000, { config: CONFIG, measured: ['app'] });
+  /** The id of the callback that calls `call`, as it is now. */
+  const idOfCall = async (file: string, call: string) => {
+    const line = after[file]!.split('\n').findIndex((l) => l.includes(`${call}();`)) + 1;
+    const unit = (await unitsOf(repo, file)).find((u) => u.kind === 'callback' && u.startLine <= line && u.endLine >= line)!;
+    return lib.functionIdFor(file, unit.signature);
+  };
+  return { functions: result.startPoints[0]!.functions, idOfCall };
+}
+
+const NOTHING = { added: [], modified: [], moved: [], deleted: [] };
+
+test('a middleware put above others is the only one added', async () => {
+  const { functions, idOfCall } = await sinceEdit({ 'src/app.js': use('one') + use('two') }, { 'src/app.js': use('zero') + use('one') + use('two') });
+  assert.deepEqual(functions, { ...NOTHING, added: [await idOfCall('src/app.js', 'zero')] });
+});
+
+test('anonymous functions in another order are unchanged, and one moved to another file is moved', async () => {
+  const swapped = await sinceEdit({ 'src/app.js': use('one') + use('two') }, { 'src/app.js': use('two') + use('one') });
+  assert.deepEqual(swapped.functions, NOTHING);
+  const moved = await sinceEdit(
+    { 'src/app.js': use('one') + use('two') },
+    { 'src/app.js': use('two'), 'src/other.js': use('one') },
+  );
+  assert.deepEqual(moved.functions, { ...NOTHING, moved: [await moved.idOfCall('src/other.js', 'one')] });
+});
+
+test('a changed anonymous function is the only one modified, also beside one that was removed', async () => {
+  const changed = await sinceEdit(
+    { 'src/app.js': use('one') + use('two') + use('three') },
+    { 'src/app.js': use('one') + use('deux') + use('three') },
+  );
+  assert.deepEqual(changed.functions, { ...NOTHING, modified: [await changed.idOfCall('src/app.js', 'deux')] });
+  const removed = await sinceEdit({ 'src/app.js': use('one') + use('two') }, { 'src/app.js': use('two') });
+  assert.deepEqual(removed.functions, { ...NOTHING, deleted: [{ path: 'src/app.js', name: 'app.use()' }] });
+});

@@ -2,8 +2,9 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import * as lib from '@testchimp/code-coverage';
-import type { ChangeSet, CodeCoverageConfig } from '@testchimp/code-coverage';
+import type { CodeCoverageConfig } from '@testchimp/code-coverage';
 import { readSpecAt, type SpecDoc } from '../api/gitSpec.ts';
+import { compare, type Compared } from './compare.ts';
 import { byText, capped, publishable } from './publish.ts';
 import { MissingObject, NOT_HERE, OfflineRepo, OutOfTime, TimedCache, type Clock } from './repo.ts';
 import type { StartPoint } from './startPoints.ts';
@@ -61,14 +62,7 @@ export async function changesSince(repo: string, points: StartPoint[], budgetMs:
   for (const point of points) {
     try {
       if (now() >= clock.end) throw new OutOfTime();
-      const changes = await lib.computeChangeSet({
-        repo: git,
-        headSha: head,
-        priorSha: point.sha,
-        components: options.config.components,
-        useDefaultExcludes: options.config.useDefaultExcludes,
-        cache,
-      });
+      const changes = await compare(git, point.sha, head, options.config, cache);
       const then = await specs.at(git, point.sha);
       // A spec is read without a pause, so the limit may have passed meanwhile.
       if (now() >= clock.end) throw new OutOfTime();
@@ -93,15 +87,15 @@ export async function changesSince(repo: string, points: StartPoint[], budgetMs:
   return result;
 }
 
-function functionsOf(changes: ChangeSet, measured: Set<string>): Since['functions'] {
-  const own = changes.changed.filter((f) => measured.has(f.componentName));
-  const ids = (...kinds: string[]) => own.filter((f) => kinds.includes(f.changeKind)).map((f) => f.functionId).sort(byText);
+function functionsOf(changes: Compared, measured: Set<string>): Since['functions'] {
+  const ids = (list: Compared['added']) =>
+    list.filter((f) => measured.has(f.component)).map((f) => f.id).sort(byText);
   return {
-    added: ids('NEW'),
-    modified: ids('MODIFIED', 'SIGNATURE_CHANGED'),
-    moved: ids('MOVED'),
+    added: ids(changes.added),
+    modified: ids(changes.modified),
+    moved: ids(changes.moved),
     deleted: changes.deleted
-      .filter((f) => measured.has(f.componentName))
+      .filter((f) => measured.has(f.component))
       .map((f) => ({ path: capped(f.path), name: publishable(f.name) }))
       .sort((a, b) => byText(a.path, b.path) || byText(a.name, b.name)),
   };
