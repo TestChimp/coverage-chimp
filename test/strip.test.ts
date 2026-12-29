@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { SpecDoc } from '../src/api/spec.ts';
 import { apiResult, apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
-import { templatePath } from '../src/api/paths.ts';
+import { looksSensitive, templatePath } from '../src/api/paths.ts';
 import { ROOT, bodies, chimp, makeToy, readLog, start, runToy, tempDir, withServer, type Version } from './helpers.ts';
 
 const PLANTED = {
@@ -460,4 +460,31 @@ test('calls that all came without an address, or a capture that never loaded, ar
   assert.match(lost.status === 'not_measured' ? lost.reason : '', /where they went/);
   // No calls at all is a result: the tests made none.
   assert.equal(apiResult({ status: 'measured' }, [], null, [APP]).status, 'measured');
+});
+
+test('the value filter takes addresses, phone numbers, tokens and random strings', () => {
+  const flagged = [
+    '10.0.0.1', '192.168.1.1', '8.8.8.8', 'host-10.0.0.1:80', '2001:db8::8a2e:370:7334', '::1', 'fe80::1', '2001:db8:0:0:0:0:2:1',
+    '555-1234', '555 1234', '+61 412 345 678', '+61 2 9999', '+1(555)0100', '4111_1111_1111_1111', '4111/1111/1111/1111',
+    'glpat-aB3dE5fG7hJ9kL1m', 'npm_aB3dE5fG7h_J9kL1mN2', 'ghp_abc', 'gho_abc', 'github_pat_11ABC', 'xoxb-12-ab', 'xoxp-ab',
+    'sk-abc', 'sk_live_abc', 'pk_live_abc', 'AKIAIOSFODNN7', 'AIzaSyA-abc', 'Bearer abc123def',
+    'aB3dE5fG7h-J9kL1mN2pQ', 'Xk9_q2Lm8-Zr4t', 'aB3dE5fG7hJ9kL1mN2pQ',
+  ];
+  assert.deepEqual(flagged.filter((v) => !looksSensitive(v)), []);
+  const kept = [
+    'admin', 'in_progress', '2024-01-01', 'ERROR_1001', 'v2', 'ipv4', 'sha256', 'utf-8', 'oauth2_access_token_v2', 'address_line_2',
+    'task_description', 'task_assignee_id', 'risk-assessment', 'desk_location', 'created_at', 'X-Trace-Id', 'application/json',
+  ];
+  assert.deepEqual(kept.filter((v) => looksSensitive(v)), []);
+});
+
+test('an enum value of the spec that the filter takes is never reported', () => {
+  const values = ['10.0.0.1', '555-1234', 'glpat-aB3dE5fG7hJ9kL1m', 'up'];
+  const spec = {
+    openapi: '3.0.0',
+    paths: { '/a': { post: { requestBody: content(object({ ip: choice(...values) })), responses: { '200': content(object({ ip: choice(...values) })) } } } },
+  } as unknown as SpecDoc;
+  const calls = stripCalls([upload(values.map((ip) => call('/a', { requestPayload: json({ ip }), responsePayload: json({ ip }) })))], spec, [APP]);
+  assert.deepEqual(calls[0]!.requestEnums, [{ pointer: '/ip', value: 'up' }]);
+  assert.deepEqual(calls[0]!.responseEnums, [{ pointer: '/ip', value: 'up' }]);
 });

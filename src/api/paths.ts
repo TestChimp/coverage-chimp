@@ -7,17 +7,29 @@ const SENSITIVE = [
   // An email address, and what a later reporter puts in place of a secret.
   /@|%40|\*\*\*/i,
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+  // IPv4, and IPv6 written in full or shortened.
+  /(\d{1,3}\.){3}\d{1,3}/,
+  /([0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}|[0-9a-f]{0,4}::[0-9a-f]{1,4}|[0-9a-f]{1,4}::/i,
   /eyJ[\w-]{5,}/,
   /\d{6,}/,
-  // Card and phone numbers written in groups.
-  /(\d[ .()-]{0,2}){8,}\d/,
+  // Card and phone numbers written in groups, a short phone number, and one with a country code.
+  /(\d[ .()_\/-]{0,2}){8,}\d/,
+  /(?<!\d)\d{3}[-. ]\d{4}(?!\d)/,
+  /\+\d[\d ().\/-]{5,}/,
   /(?=[a-f]*\d)[0-9a-f]{16,}/i,
-  /(sk|pk|rk)[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16}|xox[abprs]-|AKIA[0-9A-Z]{16}/,
+  // Keys that say by their start what they are.
+  /(?<![A-Za-z0-9])(glpat-|npm_(?=\w*[A-Z0-9])|gh[pousr]_|github_pat_|xox[abprs]-|sk-|(sk|pk|rk)_(live|test)_|AIza)/,
+  /(?<![A-Za-z0-9])(sk|pk|rk)[-_](?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{8}/,
+  /\bbearer\s+\S/i,
   /(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}/,
 ];
 
+/** Random strings change between letters and digits over and over, which words with a number in them do not. */
+const isRandom = (text: string): boolean =>
+  (text.match(/[A-Za-z0-9_+=-]{12,}/g) ?? []).some((run) => (run.match(/[A-Za-z](?=\d)|\d(?=[A-Za-z])/g)?.length ?? 0) >= 4);
+
 /** Whether a string looks like it could be about a person, or be a secret. */
-export const looksSensitive = (text: string): boolean => SENSITIVE.some((pattern) => pattern.test(text));
+export const looksSensitive = (text: string): boolean => isRandom(text) || SENSITIVE.some((pattern) => pattern.test(text));
 
 /**
  * Words that paths of web APIs are made of. A path segment made of anything else may be the name of a person or a
@@ -100,7 +112,7 @@ function isWord(word: string): boolean {
 }
 
 /** A segment of a path that names a kind of thing or an action, and no particular one. */
-function isApiSegment(segment: string): boolean {
+export function isApiSegment(segment: string): boolean {
   if (/^v\d{1,2}(\.\d)?$/i.test(segment)) return true;
   const name = DATA_FILE.exec(segment)?.[1] ?? segment;
   if (name.length > 40 || !/^[A-Za-z]+([-_][A-Za-z]+)*$/.test(name)) return false;
