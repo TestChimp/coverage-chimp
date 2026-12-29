@@ -112,6 +112,11 @@ Platforms
 * Linux is tested. macOS is not tested yet. Windows is not supported.
 * npm may warn about the Node version of some dependencies below Node 22.12. With `engine-strict` the install fails.
 
+Speed
+
+* Python suites can run about two to three times slower while measured. Tests or CI jobs with tight time limits may
+  then fail because of that.
+
 Servers
 
 * Go, .NET and Rust are not measured.
@@ -127,8 +132,9 @@ Browser and API
 
 * Browser code and API calls can be missed in popups, second tabs, and pages or browsers a test makes itself.
   The summary lists the tests where this may happen.
-* Browser line counts can be too low: a function that returns early in one test can stay "partly run" although
-  another test ran all of it. Whether a function ran at all is not affected.
+* Browser line counts can be lower than real with `@testchimp/playwright` 1.3.1 (fixed in a later version): a
+  function that returns early in one test can stay "partly run" although another test ran all of it. Whether a
+  function ran at all is not affected.
 * Lines that depend on timing (error handling, retries) can differ from run to run.
 * API calls need `@testchimp/playwright` 1.3.1. A project with its own other version (for example 1.3.0) gets no
   API calls.
