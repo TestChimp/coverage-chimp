@@ -362,3 +362,37 @@ test('the fixture is changed only in memory: a run leaves every installed packag
   });
   assert.deepEqual(folders.map(hashes), before);
 });
+
+test('a webServer with only a port is the app under every name of this machine', () => {
+  const checked = { baseUrls: [], webServers: [{ url: null, port: 8000 }, { url: 'http://127.0.0.1:9000', port: 9000 }, { url: null, port: null }] };
+  assert.deepEqual(appOrigins(checked), ['http://localhost:8000', 'http://127.0.0.1:8000', 'http://[::1]:8000', 'http://127.0.0.1:9000']);
+});
+
+test('check gives the ports and the local base URLs of the test code, which are then the app', async () => {
+  const toy = await makeToy('toy-webserver');
+  fs.writeFileSync(
+    path.join(toy.dir, 'playwright.config.js'),
+    "module.exports = { testDir: 'tests', webServer: { command: 'node server/index.cjs', port: Number(process.env.APP_PORT), reuseExistingServer: false } };",
+  );
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'own.spec.js'),
+    `const { test } = require('@playwright/test');
+     test.use({ baseURL: 'http://127.0.0.1:4444/app' });
+     test('x', async ({ browser, playwright }) => {
+       await browser.newContext({ baseURL: 'http://localhost:4445' });
+       await playwright.request.newContext({ baseURL: 'http://[::1]:4446' });
+       await playwright.request.newContext({ baseURL: 'https://other.example.com' });
+     });`,
+  );
+  const checked = JSON.parse((await chimp(['check', '--tests', toy.dir, '--json'], toy.env)).stdout);
+  const port = toy.env.APP_PORT;
+  assert.deepEqual(appOrigins(checked).sort(), [
+    'http://127.0.0.1:4444',
+    `http://127.0.0.1:${port}`,
+    `http://[::1]:${port}`,
+    'http://[::1]:4446',
+    'http://localhost:4445',
+    `http://localhost:${port}`,
+  ].sort());
+  assert.equal(checked.remoteBaseUrl, false, JSON.stringify(checked.baseUrls));
+});

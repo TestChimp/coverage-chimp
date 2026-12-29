@@ -9,8 +9,8 @@ import type { Call } from './syntax.js';
 import { isLocalHost, parseAddress } from './urls.js';
 
 export type UrlFinding =
-  /** A `baseURL` for tests or a context, with an address that is not this machine. */
-  | { kind: 'base-url'; url: string; line: number }
+  /** A `baseURL` for tests or a context. `local` says whether it is this machine. */
+  | { kind: 'base-url'; url: string; line: number; local: boolean }
   /** One with a value that is not written out. */
   | { kind: 'base-url-unknown'; line: number }
   /** A host that `goto` or a request call names. */
@@ -67,9 +67,10 @@ function useFinding({ value: given, line }: { value: Node | null; line: number }
   if (value && (value.type === 'undefined' || value.type === 'null')) return undefined;
   const literal = value && written(value);
   if (!literal?.whole) return { kind: 'base-url-unknown', line };
-  return !literal.text || literal.text.startsWith('/') || isLocal(literal.text)
+  // A path keeps the address it is relative to.
+  return !literal.text || literal.text.startsWith('/')
     ? undefined
-    : { kind: 'base-url', url: addressOnly(literal.text), line };
+    : { kind: 'base-url', url: addressOnly(literal.text), line, local: isLocal(literal.text) };
 }
 
 const isLocal = (address: string) => {
@@ -92,7 +93,13 @@ export function urlFinder(): (call: Call) => UrlFinding | undefined {
     let address: Node | undefined = first;
     if (name === 'newContext' && /request$/i.test(object)) {
       if (assignedTo) made.add(assignedTo);
-      address = baseUrlIn(first)?.value ?? undefined;
+      const found = baseUrlIn(first);
+      address = found?.value ?? undefined;
+      // Calls to it are the app's. One elsewhere may be another company's API, so it is only said as a host.
+      const literal = address && written(address);
+      if (literal?.whole && isLocal(literal.text)) {
+        return { kind: 'base-url', url: addressOnly(literal.text), line: found!.line, local: true };
+      }
     } else if (name !== 'goto' && !(VERBS.has(name) && (REQUEST.test(object) || made.has(object)))) {
       return undefined;
     }

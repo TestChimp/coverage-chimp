@@ -62,7 +62,7 @@ export interface CheckResult {
     /** Something already listens on its port. */
     running: boolean;
   }[];
-  /** Addresses are scheme, host and port only. From the config, and with a file and line those that the test code sets to another machine. */
+  /** Addresses are scheme, host and port only. From the config, and with a file and line those that the test code sets. */
   baseUrls: { url: string; local: boolean; file?: string; line?: number }[];
   remoteBaseUrl: boolean;
   /** Hosts other than this machine that the tests name in `goto` and request calls. */
@@ -348,7 +348,7 @@ async function readAddresses({ files }: Suite, relative: (file: string) => strin
       const found = find(call);
       if (!found) return;
       const { line } = found;
-      if (found.kind === 'base-url') baseUrls.push({ url: found.url, local: false, file: name, line });
+      if (found.kind === 'base-url') baseUrls.push({ url: found.url, local: found.local, file: name, line });
       else if (found.kind === 'base-url-unknown') unknown.push(`${name}:${line}`);
       else otherHosts.push({ host: found.host, file: name, line, via: found.via });
     });

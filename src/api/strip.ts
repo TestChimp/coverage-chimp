@@ -79,8 +79,16 @@ function uploadOf(line: string): Upload | undefined {
 }
 
 /** The app is what Playwright starts and what the tests take as their base URL, as `check` found them. */
-export function appOrigins(checked: { baseUrls: { url: string }[]; webServers: { url: string | null }[] }): string[] {
-  return [...checked.baseUrls, ...checked.webServers].flatMap((entry) => entry.url ?? []);
+export function appOrigins(checked: {
+  baseUrls: { url: string }[];
+  webServers: { url: string | null; port?: number | null }[];
+}): string[] {
+  const servers = checked.webServers.flatMap(({ url, port }) => {
+    if (url) return [url];
+    // Playwright waits for the port on this machine, under whichever of its names.
+    return port ? ['localhost', '127.0.0.1', '[::1]'].map((host) => `http://${host}:${port}`) : [];
+  });
+  return [...checked.baseUrls.map((entry) => entry.url), ...servers];
 }
 
 /** Scheme, host and port. The names of this machine are one and the same. */
