@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { buildBundle, type Bundle, type BuildInput } from '../src/bundle/build.ts';
 import { scrub } from '../src/bundle/scrub.ts';
+import { counts, summary } from '../src/bundle/summary.ts';
 import { LIMITS, schemaErrors, serialize } from '../src/bundle/validate.ts';
 import { ROOT, makeToy, runToy, tempDir, withServer } from './helpers.ts';
 
@@ -225,4 +226,18 @@ test('no single source gets a home path, email or token into the file', async ()
   assert.equal(out.code.functions[1]!.name, 'signUp(email: string, password: string)');
   assert.equal(out.code.functions[1]!.signature, 'handleOAuth2CallbackForUser()');
   assert.equal(out.commit.sha, bundle.commit.sha);
+});
+
+test('a count of something not measured is null, with its status and reason', async () => {
+  const built = await buildBundle(input({ apiCapture: { status: 'not_measured', reason: 'No capture.' } }));
+  const bundle = { ...built.bundle, components: [{ name: 'web', language: 'javascript', status: 'not_measured' as const, reason: 'No maps.' }] };
+  const n = counts({ ...built, bundle });
+  assert.deepEqual(n.functions, { status: 'not_measured', reason: 'web: No maps.', count: null, run: null });
+  assert.deepEqual(n.apiOperations, { status: 'not_measured', reason: 'No capture.', count: null });
+  const none = counts({ ...built, bundle: { ...bundle, components: [] } }).functions;
+  assert.deepEqual([none.status, none.count], ['not_measured', null]);
+  assert.match(none.reason!, /coverage\.json/);
+  const text = summary({ ...built, bundle }, 'f', 'd');
+  assert.match(text, /Functions: none measured/);
+  assert.doesNotMatch(text, /(Functions|API operations): 0/);
 });

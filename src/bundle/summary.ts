@@ -4,16 +4,30 @@ import type { Built } from './build.ts';
 
 const SHOWN = 10;
 
+/** A count of something that was not measured is null, never 0. */
 export function counts({ bundle }: Built) {
   const tests = { total: bundle.tests.length, passed: 0, failed: 0, flaky: 0, skipped: 0 };
   for (const t of bundle.tests) tests[t.status]++;
+  const { components, api } = bundle;
   const { functions } = bundle.code;
+  const measured = components.some((c) => c.status === 'measured');
+  const operations = api.status === 'measured' ? new Set(api.calls.map((c) => `${c.method} ${c.path}`)).size : null;
   return {
     tests,
-    functions: functions.length,
-    // Null lines: it ran, but which of them is not known.
-    functionsRun: functions.filter((f) => f.coveredE2e !== 0).length,
-    apiOperations: new Set(bundle.api.calls.map((c) => `${c.method} ${c.path}`)).size,
+    functions: measured
+      ? {
+          status: 'measured' as const,
+          count: functions.length,
+          // Null lines: it ran, but which of them is not known.
+          run: functions.filter((f) => f.coveredE2e !== 0).length,
+        }
+      : {
+          status: components.length && components.every((c) => c.status === 'not_supported') ? ('not_supported' as const) : ('not_measured' as const),
+          reason: components.map((c) => `${c.name}: ${c.reason}`).join(' ') || 'There is no .testchimp/coverage.json in the repo.',
+          count: null,
+          run: null,
+        },
+    apiOperations: { status: api.status, ...(api.reason && { reason: api.reason }), count: operations },
   };
 }
 
@@ -28,12 +42,12 @@ export function summary(built: Built, file: string, uploadArgument: string): str
   if (bundle.partial) lines.push(`  Partial run: ${bundle.partial.testsRun} of ${bundle.partial.testsTotal} tests ran. ${bundle.partial.reason}`);
   lines.push(
     measured.length
-      ? `Functions: ${n.functions} (${measured.map((c) => c.name).join(', ')}), ${n.functionsRun} run by the tests`
+      ? `Functions: ${n.functions.count} (${measured.map((c) => c.name).join(', ')}), ${n.functions.run} run by the tests`
       : 'Functions: none measured',
   );
   if (bundle.api.status === 'measured') {
     const spec = bundle.api.hasSpec ? 'checked against the API spec' : 'no API spec, so no field names';
-    lines.push(`API operations: ${n.apiOperations} (${spec})`);
+    lines.push(`API operations: ${n.apiOperations.count} (${spec})`);
     if (dropped?.otherOrigin) lines.push(`  ${dropped.otherOrigin} calls to other hosts are left out.`);
   }
   for (const c of bundle.components) {
