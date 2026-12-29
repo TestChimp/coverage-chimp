@@ -28,7 +28,7 @@ export function summary(built: Built, file: string, uploadArgument: string): str
   if (bundle.partial) lines.push(`  Partial run: ${bundle.partial.testsRun} of ${bundle.partial.testsTotal} tests ran. ${bundle.partial.reason}`);
   lines.push(
     measured.length
-      ? `Functions: ${n.functions} in ${measured.map((c) => c.name).join(', ')}, ${n.functionsRun} run by the tests`
+      ? `Functions: ${n.functions} (${measured.map((c) => c.name).join(', ')}), ${n.functionsRun} run by the tests`
       : 'Functions: none measured',
   );
   if (bundle.api.status === 'measured') {
