@@ -541,6 +541,12 @@ function editCollectors(toy: Toy, change: (collectors: any[]) => void): void {
   commit(toy);
 }
 
+function editConfig(toy: Toy, change: (component: any) => void): void {
+  const file = path.join(toy.dir, '.testchimp', 'coverage.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  config.components.forEach(change);
+  fs.writeFileSync(file, JSON.stringify(config));
+}
 const command = (toy: Toy, from: string, to: string) => edit(path.join(toy.dir, 'playwright.config.js'), from, to);
 
 test('another app holding the inspector port is not taken for the one under test', async () => {
@@ -1004,6 +1010,7 @@ test('two servers started with coverage run are tied to their components too', a
 test('a worked out inspector pair counts only when the server that opened it is inside the component', async () => {
   const toy = await makeToy('toy-webserver');
   fs.writeFileSync(path.join(toy.dir, 'boot.cjs'), "require('./server/index.cjs');\n");
+  fs.writeFileSync(path.join(toy.dir, 'server', 'package.json'), '{}');
   command(toy, 'exec node server/index.cjs', 'exec node boot.cjs server/index.cjs');
   commit(toy);
   const found = await run(toy);
@@ -1013,4 +1020,19 @@ test('a worked out inspector pair counts only when the server that opened it is 
   const given = await run(toy, inspect(toy));
   assertMeasured(given, 'server/node-inspector');
   assert.match(given.stderr, new RegExp(`Inspector: ${pair}.*--inspect`));
+});
+
+// What a build step leaves: the script that runs is not under the source root, but is of the same package.
+test('a compiled server of the package its sources are in is paired and measured', async () => {
+  const toy = await makeToy('toy-webserver');
+  fs.renameSync(path.join(toy.dir, 'server'), path.join(toy.dir, 'src'));
+  fs.mkdirSync(path.join(toy.dir, 'dist'));
+  fs.writeFileSync(path.join(toy.dir, 'dist', 'server.cjs'), "require('../src/index.cjs');\n");
+  command(toy, 'exec node server/index.cjs', 'exec node dist/server.cjs');
+  editConfig(toy, (component) => component.name === 'server' && (component.sourceRoots = ['src']));
+  commit(toy);
+  const result = await run(toy);
+  assertMeasured(result, 'server/node-inspector');
+  assert.match(result.stderr, /Inspector: server, .*worked out/);
+  await assertSameFunctions(toy, ['hello', 'greet'], ['never']);
 });

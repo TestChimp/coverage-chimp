@@ -1,4 +1,5 @@
 /** What became of each collector in the coverage config: measured, or why not. Never "measured" on a guess. */
+import fs from 'node:fs';
 import path from 'node:path';
 import type { CollectorStatus, InspectorReport } from './collector.js';
 import type { Project } from './deferred.js';
@@ -240,10 +241,57 @@ function isServerOf(
   const own = (file: string | undefined) =>
     !!file && roots.some((r) => inside(file, r) && !all.some((other) => other.length > r.length && inside(file, other)));
   if (own(script) || own(cwd)) return true;
+  // A compiled server: the script is not among the sources, but is of the same package. Not when it is another
+  // component's by its folder.
+  if (script && !all.some((other) => inside(script, other)) && roots.some((r) => samePackage(script, r, root))) return true;
   if (component.framework !== 'next' || !script) return false;
   // A Next.js server runs from its build or from the package, so it is told by the folder of the app.
   const build = script.indexOf(`${path.sep}.next${path.sep}`);
   const packaged = script.includes(`${path.sep}node_modules${path.sep}next${path.sep}`);
   const app = build >= 0 ? script.slice(0, build) : packaged ? cwd : undefined;
   return !!app && roots.some((r) => inside(r, app));
+}
+
+/** The nearest folder at or above `from`, within the repo, that has a `package.json`. */
+function packageOf(from: string, repo: string): string | undefined {
+  for (let dir = from; dir === repo || dir.startsWith(repo + path.sep); dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
+  }
+  return undefined;
+}
+
+const NOT_PACKAGES = new Set(['node_modules', 'dist', 'build', 'out', 'coverage']);
+
+function folders(dir: string): string[] {
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isDirectory() && !NOT_PACKAGES.has(e.name) && !e.name.startsWith('.'))
+      .map((e) => path.join(dir, e.name));
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the repo is a monorepo of several packages, with or without a `package.json` in each. */
+function severalPackages(repo: string): boolean {
+  if (fs.existsSync(path.join(repo, 'pnpm-workspace.yaml'))) return true;
+  try {
+    if (JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).workspaces) return true;
+  } catch {
+    // Not one that says.
+  }
+  if (['packages', 'apps', 'services'].some((name) => folders(path.join(repo, name)).length > 1)) return true;
+  const holds = (dir: string, depth: number): boolean =>
+    folders(dir).some((sub) => fs.existsSync(path.join(sub, 'package.json')) || (depth > 1 && holds(sub, depth - 1)));
+  return holds(repo, 3);
+}
+
+/**
+ * Whether a script and a source root belong to one package. The root of a monorepo does not count: everything without
+ * a package of its own is under it, whatever it belongs to.
+ */
+export function samePackage(script: string, sourceRoot: string, repo: string): boolean {
+  const own = packageOf(path.dirname(script), repo);
+  return !!own && own === packageOf(sourceRoot, repo) && !(own === repo && severalPackages(repo));
 }

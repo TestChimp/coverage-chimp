@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CodeCoverageConfig } from '@testchimp/code-coverage';
-import { parseEndpoint } from '../run/collectors.js';
+import { parseEndpoint, samePackage } from '../run/collectors.js';
 import { addressOnly, redact } from './redact.js';
 
 export interface Server {
@@ -72,9 +72,14 @@ function score(
   const relative = roots.map((r) => path.relative(root, r).split(path.sep).join('/')).filter(Boolean);
   let points = 0;
   if (roots.some((r) => inside(server.cwd, r))) points += 2;
-  const inRoots = namedPaths(server, text).some((file) => roots.some((r) => inside(file, r)));
+  const named = namedPaths(server, text);
+  const inRoots = named.some((file) => roots.some((r) => inside(file, r)));
+  // What a build step wrote, in the package the sources are in.
+  const built = named.some(
+    (file) => /[\\/](dist|build|out|lib)[\\/]/.test(`${path.sep}${path.relative(root, file)}`) && roots.some((r) => samePackage(file, r, root)),
+  );
   // A folder is mentioned whole: `packages/web` says nothing of `packages/api`.
-  if (inRoots || relative.some((r) => (!GENERIC.has(r) && mentions(r)) || mentions(`cd ${r}`))) points += 2;
+  if (inRoots || built || relative.some((r) => (!GENERIC.has(r) && mentions(r)) || mentions(`cd ${r}`))) points += 2;
   if (component.framework === 'next' && /(^|[\s/.])next(?=$|[\s/])/.test(words)) points += 2;
   // A component whose code also runs in the browser is served where the browser goes.
   if (component.collectors.some((c) => c.type === 'browser') && basePorts.includes(server.port!)) points += 2;

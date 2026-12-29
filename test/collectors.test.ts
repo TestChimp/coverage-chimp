@@ -1,5 +1,8 @@
 /** Status rules that a real run reaches only with tools this machine may not have. */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { collectorResults, type Evidence } from '../src/run/collectors.ts';
 
@@ -94,4 +97,32 @@ test('a worked out pair counts when the server is inside the component, or is th
   assert.equal(status(next, '/repo/apps/other/.next/standalone/server.js'), 'not_measured');
   assert.equal(status(next, '/repo/tools/mock.js'), 'not_measured');
   assert.equal(status(node, '/repo/.next/standalone/server.js'), 'not_measured');
+});
+
+test('a script of the same package as the sources is their server, unless the package is the root of a monorepo', () => {
+  const status = (files: string[], script: string, root: string) => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'chimp-packages-'));
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      fs.writeFileSync(path.join(repo, file), '{}');
+    }
+    const project: any = {
+      root: repo,
+      config: { components: [{ ...component('server', { type: 'node-inspector', endpoints: ['127.0.0.1:9229'] }), sourceRoots: [root] }] },
+    };
+    const inspectors = [{ ...served.inspectors[0]!, script: path.join(repo, script), cwd: repo }];
+    const [result] = collectorResults(project, { ...served, inspectors, workedOut: new Set([9229]) });
+    fs.rmSync(repo, { recursive: true, force: true });
+    return result!.status;
+  };
+  const single = ['package.json', 'src/index.ts', 'dist/server.js'];
+  assert.equal(status(single, 'dist/server.js', 'src'), 'measured');
+  // Each package of a monorepo, and not the root of it.
+  const packages = ['package.json', 'packages/api/package.json', 'packages/web/package.json'];
+  assert.equal(status(packages, 'packages/api/dist/server.js', 'packages/api/src'), 'measured');
+  assert.equal(status(packages, 'packages/web/server.cjs', 'packages/api'), 'not_measured');
+  assert.equal(status(packages, 'boot.js', 'src'), 'not_measured');
+  assert.equal(status(['package.json', 'services/a/package.json'], 'scripts/mock.js', 'src'), 'not_measured');
+  // Packages without a package.json of their own are still several.
+  assert.equal(status(['package.json', 'packages/api/a.js', 'packages/web/b.js'], 'packages/web/b.js', 'packages/api'), 'not_measured');
 });
