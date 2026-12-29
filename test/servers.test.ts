@@ -694,8 +694,10 @@ test("a short gracefulShutdown timeout gives up coverage, never the server's own
   const toy = await makeToy('toy-webserver');
   addCleanup(toy, 150);
   const result = await run(toy, inspect(toy));
-  assert.equal(result.code, 0, result.stderr);
   assert.ok(fs.existsSync(path.join(toy.out, 'cleaned')), `the cleanup did not run\n${result.stderr}`);
+  // How much is read in 150 ms depends on the machine. With all of it, the report is over its limit of functions.
+  if (result.code === 1) return assert.match(result.json.error, /50,000 functions/);
+  assert.equal(result.code, 0, result.stderr);
   const server = result.collectors['server/node-inspector']!;
   if (server.status !== 'measured') assert.match(server.reason!, /gracefulShutdown/);
 });
