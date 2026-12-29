@@ -426,3 +426,53 @@ test('reading a spec never throws: whatever goes wrong, there is no spec and a r
     await loadSpecAt(repo, sha, file);
   }
 });
+
+test('nothing sensitive that is written in the spec itself gets out, in the document or with a call', async () => {
+  const PLANTED = {
+    email: 'jane.doe@corp.example', ip: '10.20.30.40', ip6: '2001:db8::8a2e:370:7334', phone: '555-1234', token: 'glpat-aB3dE5fG7hJ9kL1m',
+    hex: '9f86d081884c7d659a2feaa0c55ad015', tenant: 'priyanka-raman', host: 'secret-host', company: 'acmewidgets',
+  };
+  const { email, ip, ip6, phone, token, hex, tenant, host, company } = PLANTED;
+  const values = [email, ip, ip6, phone, token, hex];
+  const schema = {
+    type: 'object',
+    properties: {
+      ...Object.fromEntries(values.map((v) => [v, { type: 'string' }])),
+      plain: { type: 'string', format: tenant, enum: [...values, 'up'] },
+      other: { $ref: `./${tenant}.json` },
+      again: { $ref: `./${company}.json#/` },
+    },
+    required: values,
+  };
+  const content = { [`application/vnd.${company}+json`]: { schema }, [`${tenant}/${company}`]: {} };
+  const parameters = [...values, tenant].map((name) => ({ name, in: 'path', schema: { type: 'string', format: company } }));
+  const operation = { parameters, requestBody: { content }, responses: { '200': { content } } };
+  const { dir, sha } = repoWith({
+    'openapi.json': {
+      openapi: '3.0.0',
+      servers: [{ url: `https://${company}:${token}@${host}.example/t/${tenant}/${ip}/${email}` }],
+      paths: {
+        [`/a/{${tenant}}/{${email}}`]: { post: operation },
+        [`/b/${email}/${ip}/${ip6}/${phone}/${token}/${hex}`]: { post: operation },
+      },
+    },
+    [`${tenant}.json`]: { type: 'string' },
+    [`${company}.json`]: { type: 'integer' },
+  });
+  const spec = await loadSpecAt(dir, sha, 'openapi.json');
+  assert.ok(spec);
+  const body = JSON.stringify(Object.fromEntries([...values.map((v) => [v, v]), ...values.map((v) => ['plain', v]), ['other', tenant]]));
+  const calls = Object.keys(spec.paths).map((key) => ({
+    endpoint: key.replace(/\{[^}]*\}/g, tenant),
+    origin: 'http://localhost:1',
+    httpMethod: 'POST',
+    responseCode: 200,
+    requestPayload: { kind: 'JSON', jsonBody: body },
+    responsePayload: { kind: 'JSON', jsonBody: body },
+  }));
+  const stripped = stripCalls([{ interactions: calls }], spec, ['http://localhost:1']);
+  assert.equal(stripped.length, 2);
+  assert.ok(stripped.every((c) => c.responseFields.includes('/plain')));
+  const out = JSON.stringify([spec, stripped]).toLowerCase();
+  for (const [what, planted] of Object.entries(PLANTED)) assert.ok(!out.includes(planted.toLowerCase()), `${what} in ${out}`);
+});
