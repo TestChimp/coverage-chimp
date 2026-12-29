@@ -84,7 +84,7 @@ test('with no spec, nothing of a body or a query is kept, and odd parts of a pat
       [[], [], [], [], []],
     );
   }
-  assert.deepEqual([...new Set(calls.map((c) => c.path))], ['/api/{id}/{id}/{id}/{id}/{id}', '/users', '/users/{id}', '/users/{id}/{id}/{id}/{id}', '/{id}']);
+  assert.deepEqual([...new Set(calls.map((c) => c.path))], ['/api/{id}/{id}/{id}/{id}/{id}', '/users', '/users/me', '/users/{id}/{id}/{id}/{id}', '/{id}']);
 });
 
 test('path parts with no spec', () => {
@@ -515,10 +515,18 @@ test('words that are also surnames are not kept, and what follows a kind of pers
     for (const form of [word, `${word}s`, `page-${word}`]) assert.equal(templatePath(`/api/${form}`), '/api/{id}', form);
   }
   for (const owner of ['users', 'orgs', 'accounts', 'customers', 'members', 'people', 'profiles', 'tenants', 'teams', 'Users']) {
-    for (const next of ['summary', 'me', 'status', 'export.csv']) {
+    for (const next of ['summary', 'status', 'export.csv']) {
       assert.equal(templatePath(`/api/${owner}/${next}/settings`), `/api/${owner}/{id}/settings`, `${owner}/${next}`);
     }
   }
   // The rule goes by the word before, whether or not that word was kept itself.
   assert.equal(templatePath('/users/teams/billing'), '/users/{id}/{id}');
+});
+
+test('me, self and current after users, accounts and profiles stay, since they name no one', () => {
+  for (const owner of ['users', 'accounts', 'profiles']) {
+    for (const self of ['me', 'self', 'current']) assert.equal(templatePath(`/api/${owner}/${self}/settings`), `/api/${owner}/${self}/settings`);
+  }
+  assert.equal(templatePath('/teams/me'), '/teams/{id}');
+  assert.equal(templatePath('/customers/current'), '/customers/{id}');
 });

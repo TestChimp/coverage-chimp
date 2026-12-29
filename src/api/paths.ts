@@ -128,9 +128,16 @@ export const segmentsOf = (path: string): string[] => path.split('/').filter(Boo
 /** What follows one of these names someone, even when it reads like a word of an API. */
 const OWNERS = /^(users|orgs|accounts|customers|members|people|profiles|tenants|teams)$/i;
 
+/** Whoever is signed in, which is nobody in particular. */
+const ONESELF = /^(users|accounts|profiles)\/(me|self|current)$/i;
+
 /** A path of which there is no spec: every segment that is not plainly a word of an API becomes `{id}`. */
 export function templatePath(path: string): string {
   return `/${segmentsOf(path)
-    .map((segment, i, all) => (!OWNERS.test(all[i - 1] ?? '') && isApiSegment(segment) ? segment : '{id}'))
+    .map((segment, i, all) => {
+      const before = all[i - 1] ?? '';
+      const kept = ONESELF.test(`${before}/${segment}`) || (!OWNERS.test(before) && isApiSegment(segment));
+      return kept ? segment : '{id}';
+    })
     .join('/')}`;
 }

@@ -99,13 +99,22 @@ export function safeValue(value: unknown): value is Scalar {
 }
 
 const IDENTIFIER = /^[A-Za-z0-9_]{1,40}$/;
-const paramName = (name: string) => (IDENTIFIER.test(name) && !looksSensitive(name) ? name : 'param');
+
+/** A path key's parameters by their names, with what each is called in the report. */
+function paramNames(template: string): Map<string, string> {
+  return new Map(
+    [...template.matchAll(/\{([^{}]*)\}/g)].map(([, name = ''], i) => [
+      name,
+      IDENTIFIER.test(name) && !looksSensitive(name) ? name : `param${i + 1}`,
+    ]),
+  );
+}
 
 /** A segment of a path key. Braces that are not a pair make the whole of it unknown. */
-function templateSegment(segment: string): string {
+function templateSegment(segment: string, names: Map<string, string>): string {
   const written = segment.split(/\{[^{}]*\}/);
   if (written.some((text) => /[{}]/.test(text) || looksSensitive(text))) return '{id}';
-  return segment.replace(/\{([^{}]*)\}/g, (_, name: string) => `{${paramName(name)}}`);
+  return segment.replace(/\{([^{}]*)\}/g, (_, name: string) => `{${names.get(name)}}`);
 }
 
 interface At {
@@ -227,14 +236,17 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     return out;
   }
 
-  function parameter(given: unknown, from: string): Parameter | undefined {
+  function parameter(given: unknown, from: string, inPath: Map<string, string>): Parameter | undefined {
     spend();
     const { node, file } = follow(given, from);
     if (!isNode(node) || !PLACES.includes(node.in) || !safeName(node.name)) return undefined;
+    // Called as in the path. One that is no identifier and not in the path has no number, and is left out.
+    const name = node.in !== 'path' ? node.name : (inPath.get(node.name) ?? (IDENTIFIER.test(node.name) ? node.name : undefined));
+    if (name === undefined) return undefined;
     // Swagger 2 puts the type and enum on the parameter itself.
     const { required: _required, properties: _properties, ...inline } = schema(node, file, 0);
     return {
-      name: node.in === 'path' ? paramName(node.name) : node.name,
+      name,
       in: node.in,
       ...(typeof node.required === 'boolean' && { required: node.required }),
       ...inline,
@@ -261,12 +273,12 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     };
   }
 
-  function operation(node: Node, file: string, common: unknown[]): Operation {
+  function operation(node: Node, file: string, common: unknown[], inPath: Map<string, string>): Operation {
     spend(list(node.parameters).length + common.length + entries(node.responses).length);
     const parameters = new Map<string, Parameter>();
     // Those of the operation replace those of its path.
     for (const [given, from] of [...common.map((p) => [p, file]), ...list(node.parameters).map((p) => [p, file])]) {
-      const found = parameter(given, from as string);
+      const found = parameter(given, from as string, inPath);
       if (found) parameters.set(`${found.in}\n${found.name}`, found);
     }
     const responses: Record<string, Body> = {};
@@ -307,10 +319,11 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     const { node, file } = follow(given, rootFile);
     if (!isNode(node)) continue;
     const operations: Record<string, Operation> = {};
+    const names = paramNames(template);
     for (const method of METHODS) {
-      if (isNode(node[method])) operations[method] = operation(node[method], file, list(node.parameters));
+      if (isNode(node[method])) operations[method] = operation(node[method], file, list(node.parameters), names);
     }
-    const key = `${base}/${segmentsOf(template).map(templateSegment).join('/')}`;
+    const key = `${base}/${segmentsOf(template).map((part) => templateSegment(part, names)).join('/')}`;
     // Two paths can come out the same.
     paths[key] = { ...operations, ...paths[key] };
   }

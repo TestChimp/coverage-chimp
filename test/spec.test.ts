@@ -243,9 +243,9 @@ test('of a path of the spec, a name that is no identifier becomes {param} and a 
     '/files/report-{year}.csv',
   ];
   assert.deepEqual(await served([], paths), [
-    '/a/{param}',
-    '/t/john-smith/x/{param}',
-    '/b/{user_id}/{param}/{param}/{param}',
+    '/a/{param1}',
+    '/t/john-smith/x/{param1}',
+    '/b/{user_id}/{param2}/{param3}/{param4}',
     '/hosts/{id}',
     '/mail/{id}/{id}',
     '/broken/{id}',
@@ -475,4 +475,16 @@ test('nothing sensitive that is written in the spec itself gets out, in the docu
   assert.ok(stripped.every((c) => c.responseFields.includes('/plain')));
   const out = JSON.stringify([spec, stripped]).toLowerCase();
   for (const [what, planted] of Object.entries(PLANTED)) assert.ok(!out.includes(planted.toLowerCase()), `${what} in ${out}`);
+});
+
+test('path parameters that are no identifiers are numbered by position, in the spec and in matched calls', async () => {
+  const parameter = (name: string) => ({ name, in: 'path', required: true, schema: { type: 'string' } });
+  const spec = await specOf({
+    openapi: '3.0.0',
+    paths: { '/o/{org-id}/r/{repo-id}': { parameters: [parameter('org-id')], get: { parameters: [parameter('repo-id'), parameter('not-in-path')] } } },
+  });
+  assert.deepEqual(Object.keys(spec.paths), ['/o/{param1}/r/{param2}']);
+  assert.deepEqual(spec.paths['/o/{param1}/r/{param2}'].get.parameters.map((p: any) => p.name), ['param1', 'param2']);
+  const interaction = { endpoint: '/o/acme/r/widgets', origin: 'http://localhost:1', httpMethod: 'GET', responseCode: 200 };
+  assert.equal(stripCalls([{ interactions: [interaction] }], spec, ['http://localhost:1'])[0]!.path, '/o/{param1}/r/{param2}');
 });
