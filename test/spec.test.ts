@@ -351,3 +351,50 @@ for (const [what, count, links] of [
     assert.deepEqual(call!.responseFields, ['/kind', '/next0', '/next0/kind', '/next0/next0', '/next0/next0/kind']);
   });
 }
+
+const schemaOf = (spec: any) => spec.paths['/a'].get.responses['200'].content['application/json'].schema;
+const answering = (content: object) => ({ openapi: '3.0.0', paths: { '/a': { get: { responses: { '200': { content } } } } } });
+
+test('only the formats of OpenAPI and JSON Schema are kept', async () => {
+  const known = ['date', 'date-time', 'time', 'duration', 'email', 'uri', 'uuid', 'int32', 'int64', 'float', 'double', 'byte', 'binary', 'password', 'hostname', 'ipv4', 'ipv6'];
+  const other = ['janedoe', 'john-smith', 'Date', 'x-acme', 'toString', '__proto__'];
+  const properties = Object.fromEntries([...known, ...other].map((format, i) => [`p${i}`, { type: 'string', format }]));
+  const spec = await specOf(answering({ 'application/json': { schema: { properties } } }));
+  assert.deepEqual(Object.values<any>(schemaOf(spec).properties).map((p) => p.format).filter(Boolean), known);
+});
+
+test('a media type is kept only as far as its kind is a known one', async () => {
+  const types = {
+    'application/vnd.john.smith+json': { schema: { properties: { a: {} } } },
+    'application/vnd.acme+xml; charset=utf-8': {},
+    'Application/JSON; charset=utf-8': { schema: { properties: { b: {} } } },
+    'application/x-www-form-urlencoded': {},
+    'multipart/form-data; boundary=jane': {},
+    'text/plain': {},
+    'text/xml': {},
+    'application/octet-stream': {},
+    'image/jane-doe': {},
+    'jane/doe': {},
+  };
+  const content = (await specOf(answering(types))).paths['/a'].get.responses['200'].content;
+  assert.deepEqual(Object.keys(content).sort(), [
+    'application/json', 'application/octet-stream', 'application/other', 'application/x-www-form-urlencoded',
+    'application/xml', 'multipart/form-data', 'text/plain', 'text/xml',
+  ]);
+  // Those that come to the same keep the schemas of both.
+  assert.deepEqual(content['application/json'].schema, { oneOf: [{ properties: { a: {} } }, { properties: { b: {} } }] });
+});
+
+test('a schema named by its file alone is numbered, the same way each time', async () => {
+  const ref = (to: string) => ({ $ref: to });
+  const files = {
+    'openapi.json': answering({ 'application/json': { schema: { properties: { a: ref('./jane-doe.yaml'), b: ref('./john.smith.yaml'), c: ref('./jane-doe.yaml'), d: ref('#/components/schemas/Schema_2') } } } }) as any,
+    'jane-doe.yaml': 'type: object',
+    'john.smith.yaml': 'type: string',
+  };
+  files['openapi.json'].components = { schemas: { Schema_2: { type: 'integer' } } };
+  const { dir, sha } = repoWith(files);
+  const spec: any = JSON.parse(JSON.stringify(await loadSpecAt(dir, sha, 'openapi.json')));
+  assert.deepEqual(Object.values<any>(schemaOf(spec).properties).map((p) => p.$ref.split('/').pop()), ['Schema_1', 'Schema_2', 'Schema_1', 'Schema_2_2']);
+  assert.deepEqual(spec.components.schemas, { Schema_1: { type: 'object' }, Schema_2: { type: 'string' }, Schema_2_2: { type: 'integer' } });
+});

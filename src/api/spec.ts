@@ -53,6 +53,23 @@ export const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patc
 const PLACES = ['path', 'query', 'header', 'cookie', 'body', 'formData'];
 const TYPES = ['string', 'number', 'integer', 'boolean', 'array', 'object', 'null', 'file'];
 const MAX_LENGTH = 500;
+/** Those of OpenAPI and JSON Schema. A format can be any text, so no other is kept. */
+const FORMATS = new Set(
+  `date date-time time duration email idn-email hostname idn-hostname ipv4 ipv6 uri uri-reference iri iri-reference
+  uri-template url uuid json-pointer relative-json-pointer regex int32 int64 float double byte binary password`.split(/\s+/),
+);
+const MEDIA_TYPES = new Set(
+  `application/json application/xml text/xml application/x-www-form-urlencoded multipart/form-data multipart/mixed
+  text/plain text/csv text/html application/octet-stream */*`.split(/\s+/),
+);
+
+/** Type and subtype, when it is a known one. The rest of a media type can name a company or its product. */
+function mediaType(written: string): string {
+  const type = written.split(';')[0]!.trim().toLowerCase();
+  const suffix = /\+(json|xml)$/.exec(type)?.[1];
+  if (suffix) return `application/${suffix}`;
+  return MEDIA_TYPES.has(type) ? type : 'application/other';
+}
 /**
  * A few lines can stand for more than any machine can walk, with anchors that hold themselves or each other, and all
  * of this runs without a pause. Past any of these the whole spec is not used.
@@ -156,6 +173,7 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
   }
 
   const names = new Map<string, string>();
+  let numbered = 0;
   const schemas: Record<string, Schema> = {};
   /** Schemas that are pointed at and not yet read, so that a long chain of models does not nest. */
   const waiting: { name: string; node: unknown; file: string }[] = [];
@@ -167,10 +185,15 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     const key = `${found.file}#${JSON.stringify(found.pointer)}`;
     let name = names.get(key);
     if (name === undefined) {
-      const wanted = found.pointer.at(-1) ?? path.posix.basename(found.file).replace(/\.\w+$/, '');
-      const base = /^[A-Za-z_][\w.-]{0,80}$/.test(wanted) && safeName(wanted) ? wanted : 'Schema';
-      name = base;
-      for (let i = 2; Object.hasOwn(schemas, name); i++) name = `${base}_${i}`;
+      // The name of a file is not a name of the spec's, and can be anything: such a schema is numbered.
+      const wanted = found.pointer.at(-1);
+      if (wanted !== undefined && /^[A-Za-z_][\w.-]{0,80}$/.test(wanted) && safeName(wanted)) {
+        name = wanted;
+        for (let i = 2; Object.hasOwn(schemas, name); i++) name = `${wanted}_${i}`;
+      } else {
+        do name = `Schema_${++numbered}`;
+        while (Object.hasOwn(schemas, name));
+      }
       names.set(key, name);
       schemas[name] = {};
       waiting.push({ name, node: found.node, file: found.file });
@@ -188,9 +211,7 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     const types = list(node.type).filter((t) => TYPES.includes(t));
     if (TYPES.includes(node.type)) out.type = node.type;
     else if (types.length) out.type = types;
-    if (typeof node.format === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,30}$/.test(node.format) && !looksSensitive(node.format)) {
-      out.format = node.format;
-    }
+    if (typeof node.format === 'string' && FORMATS.has(node.format)) out.format = node.format;
     const values = (Array.isArray(node.enum) ? node.enum : 'const' in node ? [node.const] : []).filter(safeValue);
     if (values.length) out.enum = values;
     if (isNode(node.properties)) {
@@ -226,9 +247,12 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     if (!isNode(node)) return undefined;
     const content: NonNullable<Body['content']> = {};
     spend(entries(node.content).length);
-    for (const [type, media] of entries(node.content)) {
-      if (!/^[\w.+*-]{1,100}\/[\w.+*-]{1,100}$/.test(type) || looksSensitive(type)) continue;
-      content[type] = isNode(media) && isNode(media.schema) ? { schema: schema(media.schema, file, 0) } : {};
+    for (const [written, media] of entries(node.content)) {
+      const type = mediaType(written);
+      const before = content[type]?.schema;
+      const found = isNode(media) && isNode(media.schema) ? schema(media.schema, file, 0) : undefined;
+      const both = before && found ? { oneOf: [before, found] } : (found ?? before);
+      content[type] = both ? { schema: both } : {};
     }
     return {
       ...(typeof node.required === 'boolean' && { required: node.required }),
