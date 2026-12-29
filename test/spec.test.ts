@@ -211,3 +211,22 @@ test('no spec is null: missing file, not a spec, unreadable, bad commit or a pat
   assert.ok(await loadSpecAt(dir, sha, 'ok.json'));
   assert.ok(await loadSpecAt(dir, 'HEAD', './ok.json'));
 });
+
+async function specOf(spec: object | string): Promise<any> {
+  const { dir, sha } = repoWith({ 'openapi.yaml': spec });
+  return JSON.parse(JSON.stringify(await loadSpecAt(dir, sha, 'openapi.yaml')));
+}
+
+const served = async (servers: string[], paths = ['/hosts']) =>
+  Object.keys(
+    (await specOf({ openapi: '3.0.0', servers: servers.map((url) => ({ url })), paths: Object.fromEntries(paths.map((p) => [p, {}])) })).paths,
+  );
+
+test('of where a server is, no host stays and only words of an API stay of its path', async () => {
+  assert.deepEqual(await served(['https://u:pw@h/tenants/john-smith/k/ZqXwVuTsRqPoNm']), ['/tenants/{id}/{id}/{id}/hosts']);
+  assert.deepEqual(await served(['https://{tenant}.example.com/api/v1']), ['/api/v1/hosts']);
+  assert.deepEqual(await served(['/api/{customer}']), ['/api/{id}/hosts']);
+  assert.deepEqual(await served(['jane.example.com:8443/api']), ['/api/hosts']);
+  const swagger = await specOf({ swagger: '2.0', basePath: '/acme-corp/api', paths: { '/hosts': {} } });
+  assert.deepEqual(Object.keys(swagger.paths), ['/{id}/api/hosts']);
+});

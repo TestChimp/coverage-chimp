@@ -3,7 +3,7 @@
  * status codes and enums. Everything is copied by name into a new document, so whatever is not asked for stays behind.
  */
 import path from 'node:path';
-import { looksSensitive, segmentsOf } from './paths.ts';
+import { isApiSegment, looksSensitive, segmentsOf } from './paths.ts';
 
 export type Scalar = string | number | boolean | null;
 
@@ -218,17 +218,22 @@ export function buildSpec(rootFile: string, read: (file: string) => unknown): Sp
     };
   }
 
-  /** The path part of where the server is, which paths are relative to. Only used when there is just one. */
+  /**
+   * The path part of where the server is, which paths are relative to. Only used when there is just one. A server
+   * address can name a customer or hold a key, so only words of an API stay, and never the host.
+   */
   function basePath(): string {
     const addresses = swagger ? [doc.basePath] : list(doc.servers).map((s) => s?.url);
     const bases = new Set(
       addresses.map((address) => {
         if (typeof address !== 'string') return '';
-        const rest = address.replace(/^([a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, '');
-        const parts = segmentsOf(rest);
-        return parts.every((part) => /^[\w.~-]{1,100}$/.test(part) && part !== '.' && !looksSensitive(part))
-          ? parts.map((part) => `/${part}`).join('')
-          : '';
+        let rest = address.split(/[?#]/)[0]!.replace(/^([a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, '');
+        // A host written without a scheme.
+        if (rest === address.split(/[?#]/)[0]) rest = rest.replace(/^[^/]*[.:][^/]*/, '');
+        return segmentsOf(rest)
+          .filter((part) => part !== '.' && part !== '..')
+          .map((part) => `/${isApiSegment(part) && !looksSensitive(part) ? part : '{id}'}`)
+          .join('');
       }),
     );
     return bases.size === 1 ? [...bases][0]! : '';
