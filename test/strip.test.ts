@@ -129,7 +129,7 @@ const SPEC = {
       },
     },
     '/users/me': { get: { responses: { '200': content(object({ name: string })) } } },
-    '/users': { post: { requestBody: { content: { 'application/x-www-form-urlencoded': { schema: object({ plan: choice('free', 'pro'), size: choice(1, 2), agree: choice(true), name: string }) } } }, responses: {} } },
+    '/users': { post: { requestBody: { content: { 'application/x-www-form-urlencoded': { schema: object({ plan: choice('free', 'pro'), size: choice(1, 2), agree: choice(true), name: string, colors: { type: 'array', items: choice('red') } }) } } }, responses: {} } },
     '/report.csv': { get: { responses: {} } },
   },
   components: {
@@ -203,14 +203,15 @@ test('the response of a status is the one declared for it, its range or the defa
 
 test('form fields and their enums, which arrive as text', () => {
   const [c] = stripCalls(
-    [upload([call('/users', { requestPayload: form({ plan: 'pro', size: '2', agree: 'true', name: PLANTED.name, [PLANTED.email]: 'pro' }) })])],
+    [upload([call('/users', { requestPayload: form({ colors: 'red', plan: 'pro', size: '2', agree: 'true', name: PLANTED.name, [PLANTED.email]: 'pro' }) })])],
     SPEC,
     [APP],
   );
   assertNone(c);
-  assert.deepEqual(c!.requestFields, ['/agree', '/name', '/plan', '/size']);
+  assert.deepEqual(c!.requestFields, ['/agree', '/colors', '/name', '/plan', '/size']);
   assert.deepEqual(c!.requestEnums, [
     { pointer: '/agree', value: true },
+    { pointer: '/colors/*', value: 'red' },
     { pointer: '/plan', value: 'pro' },
     { pointer: '/size', value: 2 },
   ]);
@@ -316,3 +317,24 @@ for (const [fixture, version] of [['toy-cjs', 'latest'], ['toy-esm', 'latest'], 
     });
   });
 }
+
+test('a schema that contains itself ends, also for the text of a form', { timeout: 20_000 }, () => {
+  const spec = {
+    openapi: '3.0.0',
+    paths: { '/a': { post: { requestBody: content(object({ tree: { $ref: '#/components/schemas/Tree' } })) } } },
+    components: { schemas: { Tree: { type: 'array', items: { $ref: '#/components/schemas/Tree' } } } },
+  } as unknown as SpecDoc;
+  const [c] = stripCalls([upload([call('/a', { requestPayload: form({ tree: PLANTED.name }) })])], spec, [APP]);
+  assert.deepEqual([c!.requestFields, c!.requestEnums], [['/tree'], []]);
+});
+
+test('many calls against a large spec take seconds, not minutes', () => {
+  const paths = Object.fromEntries(
+    Array.from({ length: 2000 }, (_, i) => [`/things${i}/{id}/parts/{part}`, { post: { requestBody: content(object({ a: choice('b') })) } }]),
+  );
+  const calls = Array.from({ length: 40_000 }, (_, i) => call(`/things${i % 2000}/${i}/parts/${i}`, { requestPayload: json({ a: 'b' }) }));
+  const started = Date.now();
+  const found = stripCalls([upload(calls)], { openapi: '3.0.0', paths } as unknown as SpecDoc, [APP]);
+  assert.equal(found.length, 2000);
+  assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+});

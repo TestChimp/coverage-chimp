@@ -103,47 +103,59 @@ function isStatic(method: string, path: string, response: any): boolean {
   return STATIC_FILE.test(path) || STATIC_FOLDER.test(path) || STATIC_TYPE.test(type) || /^text\/html/i.test(type);
 }
 
-interface Found {
+interface Route {
   template: string;
   methods: SpecDoc['paths'][string];
+  parts: (string | RegExp)[];
+  /** How much of it is written out. */
+  score: number;
 }
 
-/** The path of the spec that a call was to: the most literal one that fits, those with the method first. */
-function findPath(spec: SpecDoc, method: string, path: string): Found | undefined {
-  const segments = segmentsOf(path).map((segment) => {
-    try {
-      return decodeURIComponent(segment);
-    } catch {
-      return segment;
-    }
-  });
-  let best: (Found & { score: number }) | undefined;
+/** The spec's paths, made ready once: there are many calls. */
+function router(spec: SpecDoc) {
+  const byLength = new Map<number, Route[]>();
+  /** The words the spec writes itself in a path. Only these stay of a path it does not have. */
+  const literals = new Set<string>();
   for (const [template, methods] of Object.entries(spec.paths)) {
-    const parts = segmentsOf(template);
-    if (parts.length !== segments.length) continue;
-    let score = Object.hasOwn(methods, method) ? 1e6 : 0;
-    const fits = parts.every((part, i) => {
+    let score = 0;
+    const parts = segmentsOf(template).map((part) => {
       if (!part.includes('{')) {
+        literals.add(part);
         score += 1000;
-        return part === segments[i];
+        return part;
       }
-      const literals = part.split(/\{[^{}]*\}/).map((text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-      score += literals.join('').length;
-      return new RegExp(`^${literals.join('.+?')}$`).test(segments[i]!);
+      const written = part.split(/\{[^{}]*\}/).map((text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      score += written.join('').length;
+      return new RegExp(`^${written.join('.+?')}$`);
     });
-    if (fits && (!best || score > best.score || (score === best.score && template < best.template))) {
-      best = { template, methods, score };
-    }
+    const routes = byLength.get(parts.length) ?? [];
+    routes.push({ template, methods, parts, score });
+    byLength.set(parts.length, routes);
   }
-  return best;
-}
+  // The most literal first.
+  for (const routes of byLength.values()) routes.sort((a, b) => b.score - a.score || byText(a.template, b.template));
 
-/** A path the spec does not have. Only words the spec writes itself in a path stay. */
-function unknownPath(spec: SpecDoc, path: string): string {
-  const literals = new Set(Object.keys(spec.paths).flatMap(segmentsOf).filter((part) => !part.includes('{')));
-  return `/${segmentsOf(path)
-    .map((segment) => (literals.has(segment) ? segment : '{value}'))
-    .join('/')}`;
+  return {
+    /** The path of the spec that a call was to, one that has the method before one that only fits. */
+    find(method: string, path: string): Route | undefined {
+      const segments = segmentsOf(path).map((segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment;
+        }
+      });
+      let other: Route | undefined;
+      for (const route of byLength.get(segments.length) ?? []) {
+        const fits = route.parts.every((part, i) => (typeof part === 'string' ? part === segments[i] : part.test(segments[i]!)));
+        if (!fits) continue;
+        if (Object.hasOwn(route.methods, method)) return route;
+        other ??= route;
+      }
+      return other;
+    },
+    unknown: (path: string) => `/${segmentsOf(path).map((segment) => (literals.has(segment) ? segment : '{value}')).join('/')}`,
+  };
 }
 
 /** Every schema a value at one place can be of, with `$ref`, `allOf`, `oneOf` and `anyOf` taken apart. */
@@ -177,8 +189,9 @@ function walk(spec: SpecDoc, value: unknown, given: (Schema | undefined)[], poin
   if (depth > 30 || pointer.length > LIMIT) return;
   const schemas = flatten(spec, given);
   if (!schemas.length) return;
-  if (asText && schemas.some((s) => s.items)) {
-    walk(spec, [value], schemas, pointer, out, asText, depth + 1);
+  // A form sends a list of one as its one value. It only goes down, so that a list of lists of itself ends.
+  if (asText && typeof value === 'string' && schemas.some((s) => s.items)) {
+    walk(spec, value, schemas.map((s) => s.items), `${pointer}/*`, out, asText, depth + 1);
   }
   if (Array.isArray(value)) {
     const items = schemas.map((s) => s.items);
@@ -247,6 +260,7 @@ export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, o
   const app = new Set(origins.flatMap((origin) => originOf(origin) ?? []));
   const dropped: Dropped = { otherOrigin: 0, unknownOrigin: 0, staticFile: 0, unreadable: 0 };
   const groups = new Map<string, Group>();
+  const routes = spec && router(spec);
   for (const upload of raw) {
     const test = upload.coverageChimpTestId;
     for (const interaction of Array.isArray(upload.interactions) ? upload.interactions : []) {
@@ -265,13 +279,13 @@ export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, o
         continue;
       }
       const [before = '', query = ''] = (whole ? whole.pathname + whole.search : i.endpoint).split('#')[0]!.split(/\?(.*)/s);
-      const found = spec ? findPath(spec, method, before) : undefined;
+      const found = routes?.find(method, before);
       const operation = found && Object.hasOwn(found.methods, method) ? found.methods[method] : undefined;
       if (!operation && isStatic(method.toUpperCase(), before, i.responsePayload)) {
         dropped.staticFile++;
         continue;
       }
-      const path = found ? found.template : spec ? unknownPath(spec, before) : templatePath(before);
+      const path = found ? found.template : routes ? routes.unknown(before) : templatePath(before);
       if (path.length > LIMIT) {
         dropped.unreadable++;
         continue;
@@ -306,8 +320,7 @@ export function stripCallsCounted(raw: Iterable<Upload>, spec: SpecDoc | null, o
       if (declared) take(spec!, i.responsePayload, bodies(responses[declared]), [], group.response);
     }
   }
-  const calls = sorted(groups.keys())
-    .map((key) => groups.get(key)!)
+  const calls = [...groups.values()]
     .sort((a, b) => byText(a.path, b.path) || byText(a.method, b.method) || a.status - b.status || Number(a.mocked) - Number(b.mocked))
     .map(({ method, path, status, mocked, count, tests, query, request, response }) => ({
       method,
