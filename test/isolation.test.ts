@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  CLI, addSlowSpec, addSpy, alive, bodies, chimp, counts, descendants, git, makeToy, readLog, readOut, runToy, start,
+  CLI, ROOT, addSlowSpec, addSpy, alive, bodies, chimp, counts, descendants, git, makeToy, readLog, readOut, runToy, start,
   tempDir, until, withServer, type Toy,
 } from './helpers.ts';
 
@@ -342,4 +342,44 @@ test("a killed Playwright: the project's processes are left running, and we say 
   } finally {
     stopBackground(background());
   }
+});
+
+test('a run in a partial clone fetches nothing, not even an object that is missing', async () => {
+  const toy = await makeToy('toy-cjs');
+  const gone = 'web/unused.js';
+  fs.writeFileSync(path.join(toy.dir, gone), 'export function unused() {\n  return 1;\n}\n');
+  fs.writeFileSync(
+    path.join(toy.dir, 'tests', 'git.spec.js'),
+    `const { test } = require('@playwright/test');
+     const { execFileSync } = require('child_process');
+     const fs = require('fs');
+     test('git', () => {
+       let read = true;
+       try { execFileSync('git', ['cat-file', '-p', 'HEAD:${gone}'], { stdio: 'ignore' }); } catch { read = false; }
+       const env = [process.env.GIT_NO_LAZY_FETCH, process.env.GIT_ALLOW_PROTOCOL, process.env.GIT_TERMINAL_PROMPT];
+       fs.writeFileSync(process.env.TOY_OUT + '/git.json', JSON.stringify({ read, env }));
+     });`,
+  );
+  git(toy.dir, 'add', '-A');
+  git(toy.dir, '-c', 'user.name=toy', '-c', 'user.email=toy@example.invalid', 'commit', '-qm', 'more');
+  git(toy.dir, 'config', 'uploadpack.allowfilter', 'true');
+  const clone = path.join(tempDir(), 'partial');
+  git(path.dirname(clone), 'clone', '-q', '--filter=blob:none', '--no-checkout', `file://${toy.dir}`, clone);
+  git(clone, 'sparse-checkout', 'set', '--no-cone', '/*', `!/${gone}`);
+  git(clone, 'checkout', '-q');
+  fs.symlinkSync(path.join(ROOT, 'test', 'playwrights', 'latest', 'node_modules'), path.join(clone, 'node_modules'));
+  assert.ok(!fs.existsSync(path.join(clone, gone)));
+  const objects = () => git(clone, 'count-objects', '-v');
+  const before = objects();
+  toy.dir = clone;
+  // Git settings that let a fetch from the clone's `file` remote through, so that only ours can stand in its way.
+  for (const name of Object.keys(toy.env)) if (name.startsWith('GIT_')) delete toy.env[name];
+  const settings = path.join(toy.out, 'gitconfig');
+  fs.writeFileSync(settings, '[protocol "file"]\n\tallow = always\n');
+  Object.assign(toy.env, { GIT_CONFIG_GLOBAL: settings, GIT_CONFIG_NOSYSTEM: '1' });
+  await withServer(toy, async () => {
+    const result = await runToy(toy);
+    assert.deepEqual(readOut(toy, 'git.json'), { read: false, env: ['1', 'file', '0'] }, result.stdout + result.stderr);
+    assert.equal(objects(), before, result.stdout + result.stderr);
+  });
 });

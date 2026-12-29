@@ -89,7 +89,8 @@ export function childEnv(run: ChildRun, inherited: NodeJS.ProcessEnv = process.e
     TESTCHIMP_TOOLS_DIR: `${run.runDir}/tools`,
     TESTCHIMP_HOME: `${run.runDir}/home`,
   };
-  const env: NodeJS.ProcessEnv = { ...inherited };
+  // The reporter's library runs git too, and in a partial clone git fetches what it lacks unless told not to.
+  const env: NodeJS.ProcessEnv = { ...inherited, ...gitEnv };
   delete env.TESTCHIMP_CODE_COVERAGE_ACTIVE;
   // Set only for `check`'s listing of the tests, where it stops the preload from letting anything start.
   delete env[LIST_VARIABLE];
