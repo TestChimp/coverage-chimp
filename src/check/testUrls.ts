@@ -1,6 +1,6 @@
 /**
- * Addresses written in the tests that are not this machine. A base URL set with `test.use` decides what a test runs
- * against, so it counts like the one in the config. An address that is opened or called may be another company's page,
+ * Addresses written in the tests that are not this machine. A base URL set with `test.use` or `test.extend`, or given to a new
+ * context, decides what a test runs against, so it counts like the one in the config. An address that is opened or called may be another company's page,
  * such as a login, so it is only said.
  */
 import type { Node } from 'web-tree-sitter';
@@ -9,9 +9,9 @@ import type { Call } from './syntax.js';
 import { isLocalHost, parseAddress } from './urls.js';
 
 export type UrlFinding =
-  /** `test.use({ baseURL })` with an address that is not this machine. */
+  /** A `baseURL` for tests or a context, with an address that is not this machine. */
   | { kind: 'base-url'; url: string; line: number }
-  /** `test.use({ baseURL })` with a value that is not written out. */
+  /** One with a value that is not written out. */
   | { kind: 'base-url-unknown'; line: number }
   /** A host that `goto` or a request call names. */
   | { kind: 'host'; host: string; line: number; via: 'goto' | 'request' };
@@ -61,7 +61,9 @@ function baseUrlIn(options: Node | undefined): { value: Node | null; line: numbe
   return undefined;
 }
 
-function useFinding({ value, line }: { value: Node | null; line: number }): UrlFinding | undefined {
+function useFinding({ value: given, line }: { value: Node | null; line: number }): UrlFinding | undefined {
+  // A fixture given with options: `[value, { option: true }]`.
+  const value = given?.type === 'array' ? given.namedChild(0) : given;
   if (value && (value.type === 'undefined' || value.type === 'null')) return undefined;
   const literal = value && written(value);
   if (!literal?.whole) return { kind: 'base-url-unknown', line };
@@ -81,7 +83,9 @@ export function urlFinder(): (call: Call) => UrlFinding | undefined {
   const made = new Set<string>();
   return ({ object, name, args, line, assignedTo }) => {
     const [first] = args;
-    if (name === 'use') {
+    // `browser.newContext` and `newPage` take one too. `request.newContext` is for calls, and is only said below.
+    const newBrowserPart = (name === 'newContext' && !/request$/i.test(object)) || name === 'newPage';
+    if (name === 'use' || name === 'extend' || newBrowserPart) {
       const found = baseUrlIn(first);
       return found && useFinding(found);
     }

@@ -62,7 +62,7 @@ export interface CheckResult {
     /** Something already listens on its port. */
     running: boolean;
   }[];
-  /** Addresses are scheme, host and port only. From the config, and with a file and line those that `test.use` sets to another machine. */
+  /** Addresses are scheme, host and port only. From the config, and with a file and line those that the test code sets to another machine. */
   baseUrls: { url: string; local: boolean; file?: string; line?: number }[];
   remoteBaseUrl: boolean;
   /** Hosts other than this machine that the tests name in `goto` and request calls. */
@@ -363,7 +363,7 @@ async function readAddresses({ files }: Suite, relative: (file: string) => strin
     .slice(0, 20)
     .map(
       (place) =>
-        `${place} sets baseURL with test.use to a value that is not written out, so it is not known whether those ` +
+        `${place} sets a baseURL to a value that is not written out, so it is not known whether those ` +
         'tests run against this machine.',
     );
   if (unknown.length > 20) warnings.push(`So do ${unknown.length - 20} more places.`);

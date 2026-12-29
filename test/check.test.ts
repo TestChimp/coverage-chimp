@@ -633,3 +633,29 @@ test('headers, tokens and passwords in start commands and addresses are never pr
     assert.match(result.stdout, /mysql/);
   }
 });
+
+test('a baseURL given to a context or to test.extend counts like one set with test.use', async () => {
+  const toy = await makeToy('toy-cjs');
+  write(toy, 'tests/toy.spec.js', `const base = require('@playwright/test').test;
+const test = base.extend({ baseURL: 'https://extended.example.com' });
+const fixture = base.extend({ baseURL: ['https://option.example.com', { option: true }] });
+const own = base.extend({ baseURL: async ({}, use) => use('http://localhost:1') });
+test.skip('a', async ({ browser }) => {
+  await browser.newContext({ baseURL: 'https://context.example.com' });
+  await browser.newPage({ baseURL: process.env.ELSEWHERE });
+  await browser.newContext({ baseURL: 'http://127.0.0.1:1' });
+});
+${RAN}`);
+  commit(toy);
+  const result = await check(toy);
+  assert.equal(result.code, 1, result.stdout);
+  const message = result.json.problems.find((p: any) => p.kind === 'remote-base-url')?.message ?? '';
+  for (const [host, line] of [['extended', 2], ['option', 3], ['context', 6]]) {
+    assert.match(message, new RegExp(`${host}\\.example\\.com \\(tests/toy\\.spec\\.js:${line}\\)`));
+  }
+  const said = result.json.warnings.join('\n');
+  assert.match(said, /tests\/toy\.spec\.js:4 /);
+  assert.match(said, /tests\/toy\.spec\.js:7 /);
+  assert.equal((await runToy(toy)).code, 1);
+  assert.deepEqual(fs.readdirSync(toy.out), []);
+});
