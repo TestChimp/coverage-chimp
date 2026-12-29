@@ -5,7 +5,7 @@ import type { Built } from './build.ts';
 const SHOWN = 10;
 
 /** A count of something that was not measured is null, never 0. */
-export function counts({ bundle }: Built) {
+export function counts({ bundle, otherOrigins }: Built) {
   const tests = { total: bundle.tests.length, passed: 0, failed: 0, flaky: 0, skipped: 0 };
   for (const t of bundle.tests) tests[t.status]++;
   const { components, api } = bundle;
@@ -27,12 +27,12 @@ export function counts({ bundle }: Built) {
           count: null,
           run: null,
         },
-    apiOperations: { status: api.status, ...(api.reason && { reason: api.reason }), count: operations },
+    apiOperations: { status: api.status, ...(api.reason && { reason: api.reason }), count: operations, ...(otherOrigins && { leftOutHosts: otherOrigins }) },
   };
 }
 
 export function summary(built: Built, file: string, uploadArgument: string): string {
-  const { bundle, notes, dropped } = built;
+  const { bundle, notes, dropped, otherOrigins } = built;
   const n = counts(built);
   const measured = bundle.components.filter((c) => c.status === 'measured');
   const lines = ['', 'Report ready.'];
@@ -55,6 +55,7 @@ export function summary(built: Built, file: string, uploadArgument: string): str
     for (const note of c.notes ?? []) lines.push(`Note on ${c.name}: ${note}`);
   }
   if (bundle.api.status !== 'measured') lines.push(`Not measured: API calls. ${bundle.api.reason}`);
+  if (otherOrigins) lines.push(`  Calls went to: ${otherOrigins.join(', ')} (shown here only, not in the report).`);
   if (!bundle.components.length) lines.push('Not measured: code. There is no .testchimp/coverage.json in the repo.');
   for (const note of notes) lines.push(`Note: ${note}`);
 

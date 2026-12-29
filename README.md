@@ -141,8 +141,8 @@ Browser and API
 * Full page loads and normal form posts are not counted as API calls.
 * Path parts that might be ids or private values are replaced, so `/users/signup` can show as `/users/{id}`.
 * Calls to other hosts are left out; name your API's address with `--api-origin` if it is one of them. When no other
-  call is left, API calls are shown as not measured, with the scheme, host and port of those addresses, also in the
-  uploaded report.
+  call is left, API calls are shown as not measured. The report says how many calls were left out; their addresses are
+  only printed on your terminal.
 * Without an API spec there are no field names or enum values.
 
 Other

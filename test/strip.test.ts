@@ -542,12 +542,10 @@ test('when every call went to another origin, API calls are not measured, with t
   );
   assert.equal(found.status, 'not_measured', JSON.stringify(found));
   const reason = found.status === 'not_measured' ? found.reason : '';
-  assert.match(reason, /\b3\b.*http:\/\/localhost:8000.*https:\/\/api\.example\.com:443.*--api-origin <url>/);
-  assert.doesNotMatch(reason, /private|secret|user|pw@|k=1/);
-  const many = Array.from({ length: 40 }, (_, i) => to(`https://a-rather-long-host-name-${i}.example.com`));
-  const long = apiResult({ status: 'measured' }, [upload(many)], null, [APP]);
-  const said = long.status === 'not_measured' ? long.reason : '';
-  assert.ok(said.length < 500 && /and \d+ more/.test(said) && said.includes('--api-origin'), said);
+  assert.match(reason, /\b3\b.*--api-origin <url>/);
+  // The reason is published, and a host can be an internal name. The hosts are given apart, for the terminal.
+  assert.doesNotMatch(reason, /localhost|example|8000|private|secret|user|pw@|k=1/);
+  assert.deepEqual(found.status === 'not_measured' && found.otherOrigins, ['http://localhost:8000', 'https://api.example.com:443']);
 });
 
 test('--api-origin makes calls to an API on another port the app\'s; without it they are not measured, never 0', async () => {
@@ -570,9 +568,14 @@ test('--api-origin makes calls to an API on another port the app\'s; without it 
         assert.equal(run.code, 0, run.stderr);
         return JSON.parse(fs.readFileSync(path.join(toy.runDir, 'bundle.json'), 'utf8'));
       };
+      const listed = `http://localhost:${other.env.APP_PORT}`;
+      const json = await runToy(toy, ['--json']);
+      assert.deepEqual(JSON.parse(json.stdout).summary.apiOperations.leftOutHosts, [listed]);
+      const printed = await runToy(toy);
+      assert.ok(printed.stdout.includes(`Calls went to: ${listed}`), printed.stdout);
       const without = await bundle([]);
       assert.equal(without.api.status, 'not_measured', JSON.stringify(without.api));
-      assert.ok(without.api.reason.includes(`http://localhost:${other.env.APP_PORT}`), without.api.reason);
+      assert.ok(!JSON.stringify(without).includes(String(other.env.APP_PORT)), without.api.reason);
       const named = await bundle(['--api-origin', 'https://unused.example.com', '--api-origin', api]);
       assert.deepEqual([named.api.status, named.api.calls.length], ['measured', 1], JSON.stringify(named.api));
     }),

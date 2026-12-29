@@ -332,15 +332,8 @@ export function stripCalls(raw: Iterable<Upload>, spec: SpecDoc | null, origins:
 
 export type ApiResult =
   | { status: 'measured'; calls: ApiCall[]; dropped: Dropped }
-  | { status: 'not_measured'; reason: string };
-
-/** As many as fit in a reason, which may not be long. */
-function listed(hosts: string[]): string {
-  let shown = 1;
-  while (shown < hosts.length && hosts.slice(0, shown + 1).join(', ').length <= 150) shown++;
-  const more = hosts.length - shown;
-  return hosts.slice(0, shown).join(', ') + (more ? ` and ${more} more` : '');
-}
+  /** `otherOrigins` is for the user's own terminal: a host can be an internal name, so it is never published. */
+  | { status: 'not_measured'; reason: string; otherOrigins?: string[] };
 
 /** What the report may say of API calls. An empty list means the tests made none, so nothing else may give one. */
 export function apiResult(capture: ApiCapture, raw: Iterable<Upload>, spec: SpecDoc | null, origins: string[]): ApiResult {
@@ -352,9 +345,10 @@ export function apiResult(capture: ApiCapture, raw: Iterable<Upload>, spec: Spec
     return {
       status: 'not_measured',
       reason:
-        `No captured API call went to an address known to be the app's: ${otherOrigin} went to ${listed(otherOrigins)}. ` +
-        'If your API is at one of these, run again with --api-origin <url>.' +
+        `No captured API call went to an address known to be the app's: ${otherOrigin} went elsewhere. ` +
+        'If your API is at another address, run again with --api-origin <url>.' +
         (unknownOrigin || unreadable ? ` Also, ${lost}` : ''),
+      otherOrigins,
     };
   }
   if (!calls.length && (unknownOrigin || unreadable)) {

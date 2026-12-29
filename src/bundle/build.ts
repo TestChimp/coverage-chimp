@@ -84,6 +84,8 @@ export interface Built {
   /** For the person who runs it. Not part of the bundle. */
   notes: string[];
   dropped?: Dropped;
+  /** Where left-out calls went, when no call was the app's. Not part of the bundle. */
+  otherOrigins?: string[];
 }
 
 const SPEC_NAMES = ['openapi.yaml', 'openapi.yml', 'openapi.json', 'swagger.yaml', 'swagger.yml', 'swagger.json'];
@@ -185,7 +187,12 @@ async function build(input: BuildInput): Promise<Built> {
     })),
     defaultStartPoint: changes.defaultStartPoint,
   };
-  return { bundle, notes, ...(api.status === 'measured' && { dropped: api.dropped }) };
+  return {
+    bundle,
+    notes,
+    ...(api.status === 'measured' && { dropped: api.dropped }),
+    ...(api.status === 'not_measured' && 'otherOrigins' in api && { otherOrigins: api.otherOrigins }),
+  };
 }
 
 function partialOf({ tests, wholeSuite }: BuildInput, notRun: number): Bundle['partial'] {

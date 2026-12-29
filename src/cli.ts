@@ -247,7 +247,8 @@ async function main(argv: string[]): Promise<number> {
       const { components, api } = found.bundle;
       if (!components.some((c) => c.status === 'measured') && !api.calls.length) {
         const reasons = [...components.map((c) => `${c.name}: ${c.reason}`), api.reason ?? 'No API call was captured.'];
-        notMeasured = `Nothing was measured, so there is no report. ${reasons.join(' ')}`;
+        const elsewhere = found.otherOrigins ? ` API calls went to: ${found.otherOrigins.join(', ')}.` : '';
+        notMeasured = `Nothing was measured, so there is no report. ${reasons.join(' ')}${elsewhere}`;
         return;
       }
       const text = serialize(found.bundle);

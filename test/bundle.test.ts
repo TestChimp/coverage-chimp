@@ -324,3 +324,25 @@ test('a git command that fails or prints something else is named, and gives no o
     );
   }
 });
+
+test('hosts of left-out calls are shown on the terminal and are nowhere in the bundle', async () => {
+  const hosts = ['billing.internal.corp', 'db-7.prod.lan', 'api.stripe.com'];
+  const given = input();
+  fs.writeFileSync(
+    given.collectorLog,
+    `${JSON.stringify({
+      url: '/api/ingest_api_operation_interactions',
+      body: {
+        interactions: hosts.map((host) => ({ endpoint: '/users', origin: `https://${host}:8443`, httpMethod: 'GET', responseCode: 200 })),
+      },
+    })}\n`,
+  );
+  const built = await buildBundle(given);
+  assert.equal(built.bundle.api.status, 'not_measured');
+  const file = serialize(built.bundle);
+  const shown = summary(built, '/tmp/bundle.json', '/tmp/run');
+  for (const host of hosts) {
+    assert.ok(!file.includes(host), host);
+    assert.ok(shown.includes(`https://${host}:8443`), shown);
+  }
+});
