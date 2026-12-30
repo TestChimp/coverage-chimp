@@ -21,11 +21,12 @@ import { chooseRun, deleteReport, upload } from './upload.js';
 
 const USAGE = `Usage: coverage-chimp check --tests <folder with the Playwright config> [--json] [-- <playwright args>]
        coverage-chimp run --tests <folder with the Playwright config> [--json] [-- <playwright args>]
-       coverage-chimp upload [<run folder>] [--yes] [--json]
+       coverage-chimp upload [<run folder>] [--email <address>] [--yes] [--json]
        coverage-chimp delete <report id> [--json]
 check looks over the project without starting servers or running tests. run measures one run of the suite.
 upload sends the report of a run, the latest one if none is named, after you say yes. delete removes it again.
---yes needs the run folder to be named.
+The report is private: the sign-in link is emailed to the address you give with --email, in COVERAGE_CHIMP_EMAIL, or
+at the prompt in a terminal. --yes needs the run folder to be named and the address to be given.
   --allow-remote                         go ahead although the tests run against another machine
   --inspect <app port>:<inspector port>  only if check cannot work out a server's port (repeat for more servers)
   --python <path>                        the Python that has coverage.py
@@ -40,7 +41,7 @@ async function share(argv: string[]): Promise<number> {
   try {
     let parsed;
     try {
-      parsed = parseArgs({ args: argv, allowPositionals: true, options: { yes: { type: 'boolean' }, json: { type: 'boolean' } } });
+      parsed = parseArgs({ args: argv, allowPositionals: true, options: { yes: { type: 'boolean' }, json: { type: 'boolean' }, email: { type: 'string' } } });
     } catch (error) {
       throw new CliError(`${(error as Error).message}\n${USAGE}`, 2);
     }
@@ -51,8 +52,15 @@ async function share(argv: string[]): Promise<number> {
       say('The report is deleted.\n');
       if (json) process.stdout.write(`${JSON.stringify({ ok: true, id: target })}\n`);
     } else {
-      const uploaded = await upload(chooseRun(target, !!parsed.values.yes), { yes: !!parsed.values.yes, say });
-      say(`\nReport:  ${uploaded.report}\nDelete:  ${uploaded.delete}\n`);
+      const uploaded = await upload(chooseRun(target, !!parsed.values.yes), {
+        yes: !!parsed.values.yes,
+        say,
+        email: parsed.values.email,
+      });
+      const mailed = uploaded.email.sent
+        ? `We emailed the sign-in link to ${uploaded.email.maskedTo}. Open the report link any time and enter your email to get a code.`
+        : 'We could not send the email. Open the report link and enter your email to get a code.';
+      say(`\nReport:  ${uploaded.report}\nDelete:  ${uploaded.delete}\n${mailed}\n`);
       if (json) process.stdout.write(`${JSON.stringify({ ok: true, ...uploaded })}\n`);
     }
     return 0;

@@ -7,6 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { gzipSync } from 'node:zlib';
 import { LIMITS } from './bundle/validate.ts';
+import { maskEmail, resolveEmail } from './email.ts';
 import { CliError } from './errors.ts';
 import { defaultRunsDir, UPLOAD_FILE } from './run/runDir.ts';
 
@@ -15,7 +16,13 @@ const STAGING_URL = 'https://coverage-staging.testchimp.io';
 const ROUTE = '/api/public/coverage_reports';
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const RETRIES = 5;
-const MAX_WAIT_S = 60;
+/** A server that asks for this long, or longer, is not waited for. */
+const STOP_AT_S = 60;
+/**
+ * The only answers worth asking again for, when they ask for under a minute. Everything else stops at once, so that
+ * nothing here can repeat a request that sends mail or that a limit has already refused.
+ */
+const RETRYABLE = new Set(['busy', 'too_many_uploads', 'rate_limited', 'storage_error']);
 const TIMEOUT_MS = 120_000;
 const ID = /^[\w-]{1,100}$/;
 const DELETE_TOKEN = /^[\w.~+/=-]{1,500}$/;
@@ -40,6 +47,20 @@ export interface Uploaded {
   report: string;
   delete: string;
   expiresAt?: string;
+  /** Whether the sign-in link was mailed, and to which address (masked, like j***@acme.com). */
+  email: { sent: boolean; maskedTo: string };
+}
+
+export interface UploadOptions {
+  yes: boolean;
+  say: (text: string) => void;
+  /** The address from --email. */
+  email?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Somebody is at a terminal. Tests set this; the default is whether stdin is one. */
+  tty?: boolean;
+  /** Asks one question and returns the answer. Tests set this; the default reads stdin. */
+  ask?: (question: string) => Promise<string>;
 }
 
 /** A run's folder, by path or by name. Without either, the latest run that has a bundle. */
@@ -78,7 +99,7 @@ export function chooseRun(named: string | undefined, yes: boolean): string {
   return runDir;
 }
 
-export async function upload(runDir: string, options: { yes: boolean; say: (text: string) => void }): Promise<Uploaded> {
+export async function upload(runDir: string, options: UploadOptions): Promise<Uploaded> {
   const { say } = options;
   const base = apiBase();
   const file = path.join(runDir, 'bundle.json');
@@ -93,48 +114,71 @@ export async function upload(runDir: string, options: { yes: boolean; say: (text
   const body = gzipSync(text);
   if (body.length > LIMITS.gzippedBytes) throw new CliError('The report is over the limit of 10 MB gzipped.', 1);
 
-  const bundle = JSON.parse(text.toString());
-  const operations = new Set(bundle.api.calls.map((c: any) => `${c.method} ${c.path}`)).size;
-  const some = (n: number, what: string) => `  ${n} ${what}${n === 1 ? '' : 's'}`;
-  say(
-    [
-      `Ready to upload to ${base}:`,
-      `  ${about(runDir)}`,
-      `${some(bundle.code.functions.length, 'function name')}, with file paths and line numbers`,
-      `${some(operations, 'API operation')}: paths, field names, status codes`,
-      `${some(bundle.tests.length, 'test name')} with pass or fail`,
-      'Not included: source code, request or response values, secrets.',
-      `Full contents: ${file}`,
-      'Anyone with the link can view the report. It expires in 30 days.',
-      '',
-    ].join('\n'),
-  );
-  if (!options.yes && !(await confirmed(say))) {
-    throw new CliError('Nothing was uploaded. Answer yes, or pass --yes.', 2);
-  }
+  const tty = options.tty ?? !!process.stdin.isTTY;
+  const lines = options.ask ? undefined : lineReader();
+  const ask = options.ask ?? lines!.ask;
+  try {
+    // Before the summary and before anything is sent. The address is kept in this variable only.
+    const email = await resolveEmail({ flag: options.email, env: options.env ?? process.env, tty, yes: options.yes, ask: (q) => question(say, ask, q) });
+    const masked = maskEmail(email);
 
-  const response = await send(`${base}${ROUTE}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
-    body,
-  }, say);
-  if (!response.ok) throw new CliError(`The upload failed: the server answered ${response.status}.`, 1);
-  const answer = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  const { id, deleteToken, viewUrl, expiresAt } = answer;
-  const view = typeof viewUrl === 'string' && URL.canParse(viewUrl) ? new URL(viewUrl) : undefined;
-  const safe = view && (view.protocol === 'https:' || (view.protocol === 'http:' && LOOPBACK.has(view.hostname)));
-  if (typeof id !== 'string' || !ID.test(id) || typeof deleteToken !== 'string' || !DELETE_TOKEN.test(deleteToken) || !safe) {
-    throw new CliError('The server took the upload, but its answer could not be read.', 1);
+    const bundle = JSON.parse(text.toString());
+    const operations = new Set(bundle.api.calls.map((c: any) => `${c.method} ${c.path}`)).size;
+    const some = (n: number, what: string) => `  ${n} ${what}${n === 1 ? '' : 's'}`;
+    say(
+      [
+        `Ready to upload to ${base}:`,
+        `  ${about(runDir)}`,
+        `${some(bundle.code.functions.length, 'function name')}, with file paths and line numbers`,
+        `${some(operations, 'API operation')}: paths, field names, status codes`,
+        `${some(bundle.tests.length, 'test name')} with pass or fail`,
+        'Not included: source code, request or response values, secrets.',
+        `Full contents: ${file}`,
+        `Also sent: your email address (${masked}), to mail you the link and to keep the report private.`,
+        `Only you can open the report: we email a sign-in link to ${masked}. ` +
+          'You can share it with named people from the report page. ' +
+          'It expires in 30 days, and your email is deleted with it.',
+        '',
+      ].join('\n'),
+    );
+    if (!options.yes && !(await confirmed(say, ask))) {
+      throw new CliError('Nothing was uploaded. Answer yes, or pass --yes.', 2);
+    }
+
+    const response = await send(`${base}${ROUTE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'x-owner-email': email },
+      body,
+    }, say);
+    if (!response.ok) throw await refusal(response, 'The upload failed');
+    const answer = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    const { id, deleteToken, viewUrl, expiresAt } = answer;
+    const view = typeof viewUrl === 'string' && URL.canParse(viewUrl) ? new URL(viewUrl) : undefined;
+    const safe = view && (view.protocol === 'https:' || (view.protocol === 'http:' && LOOPBACK.has(view.hostname)));
+    if (typeof id !== 'string' || !ID.test(id) || typeof deleteToken !== 'string' || !DELETE_TOKEN.test(deleteToken) || !safe) {
+      throw new CliError('The server took the upload, but its answer could not be read.', 1);
+    }
+    const mail = (answer.email ?? {}) as Record<string, unknown>;
+    const uploaded: Uploaded = {
+      id,
+      report: view.href,
+      delete: `${view.href.split('#')[0]}#delete=${deleteToken}`,
+      ...(typeof expiresAt === 'string' && /^[\d:.TZ+-]{10,40}$/.test(expiresAt) && { expiresAt }),
+      email: {
+        sent: mail.sent === true,
+        // Shown as is only if it has the shape of a masked address; the server's text is not trusted.
+        maskedTo: typeof mail.maskedTo === 'string' && MASKED.test(mail.maskedTo) ? mail.maskedTo : masked,
+      },
+    };
+    // The address is not saved: only what delete needs.
+    fs.writeFileSync(stored, JSON.stringify({ id, deleteToken, report: view.href }), { mode: 0o600 });
+    return uploaded;
+  } finally {
+    lines?.close();
   }
-  const uploaded = {
-    id,
-    report: view.href,
-    delete: `${view.href.split('#')[0]}#delete=${deleteToken}`,
-    ...(typeof expiresAt === 'string' && /^[\d:.TZ+-]{10,40}$/.test(expiresAt) && { expiresAt }),
-  };
-  fs.writeFileSync(stored, JSON.stringify({ id, deleteToken, report: view.href }), { mode: 0o600 });
-  return uploaded;
 }
+
+const MASKED = /^[\x21-\x7e]\*\*\*@[\x21-\x7e]{3,253}$/;
 
 export async function deleteReport(id: string, say: (text: string) => void): Promise<void> {
   const base = apiBase();
@@ -155,12 +199,48 @@ export async function deleteReport(id: string, say: (text: string) => void): Pro
   const response = await send(`${base}${ROUTE}/${id}`, { method: 'DELETE', headers: { 'x-delete-token': found.token } }, say);
   // Already gone or expired is as good.
   if (!response.ok && response.status !== 404 && response.status !== 410) {
-    throw new CliError(`The report was not deleted: the server answered ${response.status}.`, 1);
+    throw await refusal(response, 'The report was not deleted');
   }
   fs.rmSync(found.file);
 }
 
-/** Waits as long as a busy server says. No redirect is followed: it could lead anywhere. */
+/** What a refused request said: a code and a sentence. Anything else the server sends is dropped. */
+async function readError(response: Response): Promise<{ code?: string; message?: string }> {
+  const error = ((await response.json().catch(() => undefined)) as { error?: Record<string, unknown> } | undefined)?.error;
+  const code = typeof error?.code === 'string' && /^[a-z_]{1,40}$/.test(error.code) ? error.code : undefined;
+  // Text from the server goes to a terminal: no control characters, one line, not long.
+  const message = typeof error?.message === 'string' ? error.message.replace(/\p{C}|\s+/gu, ' ').trim().slice(0, 300) : '';
+  return { code, message: message || undefined };
+}
+
+/** Seconds that the server asked for, from a number or a date. */
+function askedSeconds(response: Response): number | undefined {
+  const header = response.headers.get('retry-after');
+  if (header === null) return undefined;
+  const asked = /^\d+$/.test(header.trim()) ? Number(header) : (Date.parse(header) - Date.now()) / 1000;
+  return Number.isFinite(asked) ? Math.max(asked, 0) : undefined;
+}
+
+/** "Try again at 14:05 (in 61 minutes)." */
+export function tryAgain(seconds: number, now = Date.now()): string {
+  const at = new Date(now + seconds * 1000);
+  const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return `Try again at ${clock} (in ${minutes} minute${minutes === 1 ? '' : 's'}).`;
+}
+
+/** The server's own sentence, and when to come back if it said. */
+async function refusal(response: Response, what: string): Promise<CliError> {
+  const { message } = await readError(response);
+  const asked = response.status === 429 || response.status === 503 ? askedSeconds(response) : undefined;
+  const when = asked !== undefined && asked >= STOP_AT_S ? ` ${tryAgain(asked)}` : '';
+  return new CliError(message ? `${message}${when}` : `${what}: the server answered ${response.status}.${when}`, 1);
+}
+
+/**
+ * Waits as long as a busy server says, if that is under a minute and the answer is one that passes. Any other
+ * refusal is returned at once, never asked again. No redirect is followed: it could lead anywhere.
+ */
 async function send(url: string, init: RequestInit, say: (text: string) => void): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     let response: Response;
@@ -170,23 +250,49 @@ async function send(url: string, init: RequestInit, say: (text: string) => void)
       throw new CliError(`Could not reach ${new URL(url).origin}.`, 1);
     }
     if ((response.status !== 503 && response.status !== 429) || attempt === RETRIES) return response;
-    const header = response.headers.get('retry-after') ?? '';
-    const asked = /^\d+$/.test(header) ? Number(header) : (Date.parse(header) - Date.now()) / 1000;
-    const wait = Number.isFinite(asked) ? Math.min(Math.max(asked, 0), MAX_WAIT_S) : 5;
+    const asked = askedSeconds(response);
+    const { code } = await readError(response.clone());
+    const passes = code === undefined || RETRYABLE.has(code);
+    if (!passes || (asked ?? 5) >= STOP_AT_S) return response;
+    const wait = asked ?? 5;
     say(`The server is busy (${response.status}). Trying again in ${Math.round(wait)} seconds.\n`);
     await response.arrayBuffer();
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));
   }
 }
 
-async function confirmed(say: (text: string) => void): Promise<boolean> {
-  say('Upload? [yes/no] ');
+/** One question, shown first. */
+async function question(say: (text: string) => void, ask: (q: string) => Promise<string>, text: string): Promise<string> {
+  say(text);
+  return ask(text);
+}
+
+async function confirmed(say: (text: string) => void, ask: (q: string) => Promise<string>): Promise<boolean> {
+  return /^y(es)?$/i.test((await question(say, ask, 'Upload? [yes/no] ')).trim());
+}
+
+/** Reads lines from stdin, one question at a time. The answer to a question is not echoed anywhere by us. */
+function lineReader(): { ask(q: string): Promise<string>; close(): void } {
   const lines = readline.createInterface({ input: process.stdin });
-  const answer = await new Promise<string>((resolve) => {
-    lines.once('line', resolve);
-    lines.once('close', () => resolve(''));
+  const waiting: ((line: string) => void)[] = [];
+  const queued: string[] = [];
+  let closed = false;
+  lines.on('line', (line) => (waiting.shift() ?? ((l: string) => queued.push(l)))(line));
+  lines.on('close', () => {
+    closed = true;
+    for (const resolve of waiting.splice(0)) resolve('');
   });
-  lines.close();
-  process.stdin.destroy();
-  return /^y(es)?$/i.test(answer.trim());
+  return {
+    ask: (): Promise<string> =>
+      new Promise((resolve) => {
+        const next = queued.shift();
+        if (next !== undefined) resolve(next);
+        else if (closed) resolve('');
+        else waiting.push(resolve);
+      }),
+    close: () => {
+      lines.close();
+      process.stdin.destroy();
+    },
+  };
 }

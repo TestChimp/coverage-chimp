@@ -1,7 +1,7 @@
 # Coverage Chimp
 
 Runs your existing Playwright suite and shows which functions and API calls your tests reach, without changing your repo.
-The result is a local file that you can choose to upload as a shareable report.
+The result is a local file that you can choose to upload as a private report that only you, and the people you name, can open.
 
 ## Install
 
@@ -46,14 +46,15 @@ Without it, `openapi` or `swagger` `.yaml`, `.yml` or `.json` is looked for in t
 ```
 coverage-chimp check --tests <folder with the Playwright config>
 coverage-chimp run --tests <folder with the Playwright config> [-- <playwright args>]
-coverage-chimp upload [<run folder>]
+coverage-chimp upload [<run folder>] [--email <address>]
 coverage-chimp delete <report id>
 ```
 
 * `check` looks over the project and says what is missing. It loads your Playwright config and lists your tests.
   It starts no server and runs no test.
 * `run` runs your suite once and writes `bundle.json` in `~/.coverage-chimp/runs/`.
-* `upload` sends the bundle of a run. If you name none, it takes the latest one, shows its project and run time, and asks.
+* `upload` sends the bundle of a run, and your email address, to make a private report. If you name no run, it takes
+  the latest one, shows its project and run time, and asks. It is for a person at a terminal, not for CI.
 * `delete` removes an uploaded report.
 
 | Option | For |
@@ -64,7 +65,8 @@ coverage-chimp delete <report id>
 | `--next-browser-maps` | Browser source maps for a `next build` that happens inside the run |
 | `--allow-remote` | Run although the tests point at another machine |
 | `--run-dir <folder>` | Write the run somewhere else, outside the repo |
-| `--yes` | `upload <run folder>` without asking. The folder has to be named |
+| `--email <address>` | `upload`: where the report's sign-in link goes. Or set `COVERAGE_CHIMP_EMAIL`. In a terminal, `upload` asks if you give neither |
+| `--yes` | `upload <run folder>` without asking. The folder has to be named, and the address has to come from `--email` or `COVERAGE_CHIMP_EMAIL` |
 | `--json` | Any command: one JSON object on stdout, everything else on stderr |
 
 Exit codes: 0 report ready (even if tests failed), 1 could not measure, 2 wrong usage, 130 interrupted.
@@ -76,8 +78,9 @@ A part that could not be measured is shown as not measured, with the reason. It 
 Coverage Chimp sends nothing until you run `upload`. During a run it talks only to your own machine.
 Your tests, app and your own reporters behave as they always do.
 
-`upload` shows a summary and asks before it sends. It sends `bundle.json`, and nothing else, to
-`https://coverage.testchimp.io`. Read the file first if you want to see exactly what goes.
+`upload` shows a summary and asks before it sends. It sends `bundle.json` and your email address, and nothing else, to
+`https://coverage.testchimp.io`. The address goes in a request header, not in the file. Read the file first if you
+want to see exactly what goes in it.
 
 In the file:
 
@@ -97,10 +100,40 @@ traces, videos, logs, environment variables, author names or commit messages.
 Names and titles are filtered for emails, tokens, phone numbers and your home folder. A filter cannot catch
 everything, so check the file if your test or function names hold private information.
 
-## Expiry and deleting
+## Your email
 
-Anyone with the link can see an uploaded report. It expires after 30 days. To delete it sooner, open the delete
-link that `upload` printed, or run `coverage-chimp delete <report id>` on the same machine.
+`upload` needs an email address: yours, because the report is private. Give it with `--email you@example.com`, or set
+`COVERAGE_CHIMP_EMAIL`. In a terminal, `upload` asks for it if you give neither. With `--yes`, or without a terminal,
+it has to come from the flag or the variable; `upload` stops before sending anything if it is missing.
+
+What it is used for:
+
+* We email you a sign-in link to the report, and a code whenever you or someone you shared the report with asks to
+  sign in. We email people you name when you share the report with them.
+* It decides who owns the report, so that only you can share it or delete it.
+
+What happens to it:
+
+* It is kept in the report's access list, and it is deleted with the report, after 30 days or when you delete it.
+  The server also keeps, for 2 days, only hashes of addresses, to limit how many emails one address gets.
+* It is not used for marketing. This tool does not save it on your machine: it is not in `bundle.json`, the run
+  folder or `~/.coverage-chimp`.
+* The email itself passes through our mail provider and sits in your mailbox, where we cannot delete it.
+
+If the email does not arrive, open the report link that `upload` printed, enter the same address, and ask for a code.
+
+## Private reports, expiry and deleting
+
+Only you can open an uploaded report. The first time, use the link in the email. Any time after, open the report link
+that `upload` printed and enter your email to get a code. You can share the report with named people from the report
+page, up to 20, and stop sharing at any time. Nobody else can open it, and no link opens it without signing in.
+Reports made by TestChimp as samples are the one exception.
+
+A report expires after 30 days. To delete it sooner, open the delete link that `upload` printed, or run
+`coverage-chimp delete <report id>` on the same machine, or use Delete on the report page.
+
+If the upload is refused, `upload` prints the server's reason. When the server asks you to wait a minute or more
+(for example, after the daily limit), `upload` stops and says when to try again, instead of waiting.
 
 Raw data from a run (including traces and test output of that run) is deleted when the run ends. Run folders are
 removed after a day by a later run, or after 31 days if uploaded.
@@ -147,6 +180,8 @@ Browser and API
 
 Other
 
+* Uploading is for a person at a terminal. CI is not supported: the address has to be yours, and a report is only
+  opened by signing in with an email code.
 * Playwright's own terminal output is shown as is. TestChimp's reporter adds many log lines of its own.
 * A component with uncommitted source files is not measured. A shallow clone has less history to compare with.
 * A report is limited to 10 MB gzipped, 50,000 functions and 5,000 API operations.
