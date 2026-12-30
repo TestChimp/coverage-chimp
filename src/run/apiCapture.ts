@@ -4,7 +4,7 @@
  */
 
 /** Versions of `@testchimp/playwright` that the change was tried on. */
-const KNOWN_VERSIONS = ['1.3.1'];
+const KNOWN_VERSIONS = ['1.3.1', '1.4.1'];
 
 /** The two files of the fixture that capture calls: those of pages, and those of the `request` fixture. */
 export const CAPTURE_FILES = ['capture', 'request-capture'];

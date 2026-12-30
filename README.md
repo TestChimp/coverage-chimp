@@ -177,8 +177,8 @@ Browser and API
   function that returns early in one test can stay "partly run" although another test ran all of it. Whether a
   function ran at all is not affected.
 * Lines that depend on timing (error handling, retries) can differ from run to run.
-* API calls need `@testchimp/playwright` 1.3.1. A project with its own other version (for example 1.3.0) gets no
-  API calls.
+* API calls need `@testchimp/playwright` 1.3.1 or 1.4.1. A project with its own other version (for example 1.3.0)
+  gets no API calls.
 * Full page loads and normal form posts are not counted as API calls.
 * Path parts that might be ids or private values are replaced, so `/users/signup` can show as `/users/{id}`.
 * Calls to other hosts are left out; name your API's address with `--api-origin` if it is one of them. When no other
