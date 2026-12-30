@@ -15,6 +15,14 @@ npm run build
 npm link
 ```
 
+### With your coding agent
+
+The repo also holds a skill, `skills/coverage-chimp/SKILL.md`, that walks a coding agent through the whole audit:
+it asks which coverage you want and where your Playwright tests are, shows one plan, runs the suite once through
+this CLI, and uploads only after you have seen what leaves your machine and given your email. Install it with
+`npx skills add TestChimp/coverage-chimp` and run `/coverage-chimp`. It needs the CLI above. The skill is not part
+of the npm package.
+
 ## Set up your project
 
 Commit your code, then add `.testchimp/coverage.json` at the root of your repo. It says what to measure.
