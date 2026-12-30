@@ -427,7 +427,7 @@ const FIXTURE_CHANGES: [string, (fixture: string) => void, RegExp | null][] = [
   ['as installed', () => {}, null],
   ['the line of page calls changed', (f) => replaceIn(path.join(f, 'dist/api-coverage/capture.js'), '...maskedTarget(url),', '...maskedTarget( url ),'), UNSUPPORTED],
   ['the line of request calls changed', (f) => replaceIn(path.join(f, 'dist/api-coverage/request-capture.js'), '...(0, capture_1.maskedTarget)(url),', 'endpoint: url,'), UNSUPPORTED],
-  ['a version we do not know', (f) => replaceIn(path.join(f, 'package.json'), '"version": "1.4.1"', '"version": "1.4.0"'), UNSUPPORTED],
+  ['a version we do not know', (f) => replaceIn(path.join(f, 'package.json'), '"version": "1.4.1"', '"version": "1.3.0"'), UNSUPPORTED],
 ];
 
 for (const [what, change, reason] of FIXTURE_CHANGES) {
