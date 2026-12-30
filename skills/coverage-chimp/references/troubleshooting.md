@@ -42,6 +42,8 @@ The CLI prints the server's own sentence. What to tell the user:
 | `day_limit`, `ip_limit` | The daily upload limit was reached (for all users, or for this network address). Give the time the CLI prints and stop. |
 | `too_many_uploads`, `busy`, `rate_limited` | The CLI waits and retries by itself when the wait is under a minute (up to 5 times). If it still fails, stop and offer to try later. |
 | `too_many_requests`, `too_many_mails` | A limit on emails was reached. Stop; do not run upload again in a loop, because each try can send an email. |
+| `storage_error`, `internal_error`, `request_timeout` | A fault on the server side. The CLI retries `storage_error` by itself when the wait is short. Otherwise stop, give the user the message, and offer to try later. |
+| `too_large`, `too_many_items` | The report is over a size limit. Offer a smaller part of the suite. Do not cut the bundle by hand. |
 | `422` with a code such as `schema` or `sensitive_path` | The server refused the report's contents. Show the message. Do not edit `bundle.json` by hand or try another upload. |
 
 - A report that is already uploaded cannot be uploaded again: `coverage-chimp delete <report id>` first, and only if the user asks.

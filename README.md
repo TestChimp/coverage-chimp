@@ -112,7 +112,7 @@ everything, so check the file if your test or function names hold private inform
 
 `upload` needs an email address: yours, because the report is private. Give it with `--email you@example.com`, or set
 `COVERAGE_CHIMP_EMAIL`. In a terminal, `upload` asks for it if you give neither. With `--yes`, or without a terminal,
-it has to come from the flag or the variable; `upload` stops before sending anything if it is missing.
+it has to come from the flag or the variable (the variable keeps the address out of your shell history and the process list); `upload` stops before sending anything if it is missing.
 
 What it is used for:
 

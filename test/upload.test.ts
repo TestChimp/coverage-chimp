@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test as plain } from 'node:test';
+
+/** Every test fails by assertion within 10 s: a retry regression cannot hang the run. */
+const test = (name: string, fn: () => Promise<void> | void) => plain(name, { timeout: 10_000 }, fn);
 import { gunzipSync } from 'node:zlib';
 import { apiBase, upload } from '../src/upload.ts';
 import { CLI, start, tempDir } from './helpers.ts';
@@ -55,7 +58,7 @@ function setUp() {
 }
 
 function cli(args: string[], home: string, url: string, stdin?: string, extraEnv: NodeJS.ProcessEnv = {}) {
-  const env = { ...process.env, COVERAGE_CHIMP_EMAIL: '', HOME: home, COVERAGE_CHIMP_API_URL: url, ...extraEnv };
+  const env = { ...process.env, COVERAGE_CHIMP_EMAIL: '', COVERAGE_CHIMP_MAX_WAIT_MS: '20', HOME: home, COVERAGE_CHIMP_API_URL: url, ...extraEnv };
   const started = start([CLI, ...args], { env });
   return stdin === undefined ? started.done : (started.child.stdin?.end(stdin), started.done);
 }
@@ -486,4 +489,38 @@ test('the CLI cannot be pointed at a host that is not this machine', async () =>
   const result = await cli(['upload', runDir, '--yes', '--email', EMAIL], home, 'https://example.com');
   assert.equal(result.code, 2);
   assert.match(result.stderr, /this machine/);
+});
+
+for (const [status, code, retryAfter] of [
+  [503, 'storage_full', 30],
+  [503, 'uploads_disabled', 5],
+  [429, 'too_many_requests', 10],
+  [429, 'too_many_mails', 1],
+] as const) {
+  test(`${code} with Retry-After ${retryAfter} still stops at once, and says when to try again`, async () => {
+    const { home, runDir } = twoRuns();
+    const server = await fakeServer([failed(status, code, `Refused: ${code}.`, retryAfter)]);
+    const result = await cli(['upload', runDir, '--yes', '--email', EMAIL], home, server.url);
+    server.close();
+    assert.equal(result.code, 1);
+    assert.equal(server.seen.length, 1);
+    assert.match(result.stderr, /Try again at \d\d:\d\d \(in 1 minute\)\./);
+  });
+}
+
+test('a wait of a day or more names the date', async () => {
+  const { home, runDir } = twoRuns();
+  const server = await fakeServer([failed(429, 'day_limit', 'The daily upload limit for all users has been reached.', 80000)]);
+  const result = await cli(['upload', runDir, '--yes', '--email', EMAIL], home, server.url);
+  server.close();
+  assert.match(result.stderr, /Try again at \d\d:\d\d on \d{4}-\d\d-\d\d \(in 1334 minutes\)\./);
+});
+
+test('the wait cap never makes a stopped answer retry', async () => {
+  const { home, runDir } = twoRuns();
+  const server = await fakeServer([failed(503, 'busy', 'Busy.', 60), created('http://127.0.0.1:1')]);
+  const result = await cli(['upload', runDir, '--yes', '--email', EMAIL], home, server.url);
+  server.close();
+  assert.equal(result.code, 1);
+  assert.equal(server.seen.length, 1);
 });

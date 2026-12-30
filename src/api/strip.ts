@@ -1,5 +1,5 @@
 /**
- * What of the captured API calls may reach the report. The report is public, so this builds each call from nothing:
+ * What of the captured API calls may reach the report. The report may be seen by people other than its owner, so this builds each call from nothing:
  * a method, a status and flags; a path, field names and enum values copied from the spec; and without a spec, only the
  * words of the path that every API is made of. No string is taken over from a call because it looks harmless.
  */

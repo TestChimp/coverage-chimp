@@ -18,6 +18,8 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const RETRIES = 5;
 /** A server that asks for this long, or longer, is not waited for. */
 const STOP_AT_S = 60;
+/** Test hook: caps how long one wait lasts, so a test never sleeps. It cannot lengthen a wait or make a stopped answer retry. */
+const MAX_WAIT_ENV = 'COVERAGE_CHIMP_MAX_WAIT_MS';
 /**
  * The only answers worth asking again for, when they ask for under a minute. Everything else stops at once, so that
  * nothing here can repeat a request that sends mail or that a limit has already refused.
@@ -226,14 +228,16 @@ export function tryAgain(seconds: number, now = Date.now()): string {
   const at = new Date(now + seconds * 1000);
   const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
   const minutes = Math.max(1, Math.ceil(seconds / 60));
-  return `Try again at ${clock} (in ${minutes} minute${minutes === 1 ? '' : 's'}).`;
+  // Over 12 hours the clock time alone is ambiguous.
+  const day = seconds > 12 * 3600 ? ` on ${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}` : '';
+  return `Try again at ${clock}${day} (in ${minutes} minute${minutes === 1 ? '' : 's'}).`;
 }
 
 /** The server's own sentence, and when to come back if it said. */
 async function refusal(response: Response, what: string): Promise<CliError> {
   const { message } = await readError(response);
   const asked = response.status === 429 || response.status === 503 ? askedSeconds(response) : undefined;
-  const when = asked !== undefined && asked >= STOP_AT_S ? ` ${tryAgain(asked)}` : '';
+  const when = asked !== undefined && asked > 0 ? ` ${tryAgain(asked)}` : '';
   return new CliError(message ? `${message}${when}` : `${what}: the server answered ${response.status}.${when}`, 1);
 }
 
@@ -257,7 +261,8 @@ async function send(url: string, init: RequestInit, say: (text: string) => void)
     const wait = asked ?? 5;
     say(`The server is busy (${response.status}). Trying again in ${Math.round(wait)} seconds.\n`);
     await response.arrayBuffer();
-    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+    const cap = Number(process.env[MAX_WAIT_ENV]);
+    await new Promise((resolve) => setTimeout(resolve, Number.isFinite(cap) && cap >= 0 && process.env[MAX_WAIT_ENV] ? Math.min(wait * 1000, cap) : wait * 1000));
   }
 }
 
