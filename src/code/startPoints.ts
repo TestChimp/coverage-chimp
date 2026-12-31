@@ -20,10 +20,11 @@ export interface StartPoints {
   notes: string[];
 }
 
-const MAX_POINTS = 30;
+const MAX_POINTS = 32;
 /** What the branch point, the dates and the commits can take is left to them. */
 const MAX_TAGS = 11;
-const DAYS = [7, 14, 30];
+/** 7 and 14 days, 1 month and 3 months: the report's "changed since" choices. */
+const DAYS = [7, 14, 30, 90];
 const COMMITS = 15;
 const DEFAULT_BRANCHES = ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master'];
 const DAY = 24 * 3600 * 1000;

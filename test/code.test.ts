@@ -276,7 +276,7 @@ function history(): { repo: Repo; shas: Record<string, string> } {
   return { repo, shas };
 }
 
-test('start points: tags, the branch point, dates, then commits, each commit once, at most 30', async () => {
+test('start points: tags, the branch point, dates, then commits, each commit once, at most 32', async () => {
   const { repo, shas } = history();
   const { points } = await findStartPoints(repo.dir);
   const kinds = points.map((p) => p.kind);
@@ -295,7 +295,26 @@ test('start points: tags, the branch point, dates, then commits, each commit onc
   assert.ok(!JSON.stringify(points).includes('corp.example'));
 
   for (let i = 0; i < 40; i++) repo.git('tag', `n${i}`, `HEAD~${(i % 20) + 1}`);
-  assert.ok((await findStartPoints(repo.dir)).points.length <= 30);
+  assert.ok((await findStartPoints(repo.dir)).points.length <= 32);
+});
+
+test('start points reach back 3 months when the history does', async () => {
+  const repo = makeRepo();
+  repo.write('src/old.js', 'export function old() {\n  return 1;\n}\n');
+  const old = repo.commit(100);
+  repo.write('src/mid.js', 'export function mid() {\n  return 1;\n}\n');
+  const mid = repo.commit(45);
+  repo.write('src/recent.js', 'export function recent() {\n  return 1;\n}\n');
+  repo.commit(8);
+  repo.write('src/head.js', 'export function head() {\n  return 1;\n}\n');
+  repo.commit(1);
+  const { points } = await findStartPoints(repo.dir);
+  const dates = points.filter((p) => p.kind === 'date').map((p) => [p.label, p.sha]);
+  // 90 days before HEAD is the commit of 100 days ago. The commit of 45 days ago is the answer for 14 and 30 days
+  // too, and each commit is listed once, under the shortest span.
+  assert.deepEqual(dates.filter(([label]) => label === '90 days ago'), [['90 days ago', old]]);
+  assert.deepEqual(dates.filter(([label]) => label === '14 days ago'), [['14 days ago', mid]]);
+  assert.ok(!dates.some(([label]) => label === '30 days ago'));
 });
 
 test('start points say what is missing: no commit, one commit, no tags, shallow, detached', async () => {
