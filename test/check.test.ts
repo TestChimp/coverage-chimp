@@ -153,7 +153,7 @@ test('a config that cannot be loaded stops run, and a test file that cannot be l
 
 test('an unsupported Playwright is reported, not thrown', async () => {
   const toy = await makeToy('toy-cjs');
-  fs.rmSync(path.join(toy.dir, 'node_modules'));
+  fs.unlinkSync(path.join(toy.dir, 'node_modules'));
   write(toy, 'node_modules/@playwright/test/package.json', '{"version":"1.39.0"}');
   const result = await check(toy);
   assert.equal(result.code, 1);

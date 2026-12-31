@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import * as coverage from '@testchimp/code-coverage';
 
@@ -11,7 +12,23 @@ export const CLI = path.join(ROOT, 'dist', 'cli.js');
 const FIXTURES = path.join(ROOT, 'test', 'fixtures');
 /** Test only: lets the suite run the CLI on another Node version. */
 const CLI_NODE = process.env.CHIMP_TEST_NODE || process.execPath;
-const CHROMIUM = process.env.CHIMP_TEST_CHROMIUM || '/opt/pw-browsers/chromium';
+/**
+ * The Chromium the toy projects launch: CHIMP_TEST_CHROMIUM, else the shared one of the CI image, else the one that
+ * the Playwright of test/playwrights/latest installed (`npm run test:setup`). Left unset, Playwright looks for its own.
+ */
+function findChromium(): string | undefined {
+  if (process.env.CHIMP_TEST_CHROMIUM) return process.env.CHIMP_TEST_CHROMIUM;
+  if (fs.existsSync('/opt/pw-browsers/chromium')) return '/opt/pw-browsers/chromium';
+  try {
+    const own = createRequire(path.join(ROOT, 'test', 'playwrights', 'latest', 'package.json'));
+    const found: string = own('@playwright/test').chromium.executablePath();
+    if (fs.existsSync(found)) return found;
+  } catch {
+    // not installed yet: the setup script does that
+  }
+  return undefined;
+}
+const CHROMIUM = findChromium();
 
 export type Version = 'latest' | 'v140';
 
@@ -61,7 +78,7 @@ export async function makeToy(name: string, version: Version = 'latest'): Promis
     ...process.env,
     APP_PORT: String(appPort),
     INSPECTOR_PORT: String(inspectorPort),
-    TOY_CHROMIUM: CHROMIUM,
+    ...(CHROMIUM ? { TOY_CHROMIUM: CHROMIUM } : {}),
     TOY_OUT: out,
     // Most tests read the raw log after the run. Without this it is deleted.
     COVERAGE_CHIMP_KEEP_RAW: '1',

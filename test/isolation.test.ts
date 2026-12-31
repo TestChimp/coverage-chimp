@@ -275,7 +275,8 @@ test('the server is stopped even when the run folder disappears', async () => {
   );
   const result = await startToy(toy, ['--json', '--', 'slow']).done;
   assert.equal(result.code, 1, result.stderr);
-  assert.match(JSON.parse(result.stdout).error, /Could not write the run log/);
+  // Playwright can also die of the missing folder before the log write fails; either way the run is an error.
+  assert.match(JSON.parse(result.stdout).error, /Could not write the run log|did not load into any test/);
   const { runner, worker } = readOut(toy, 'pids');
   await assertGone([runner, worker, readOut(toy, 'server.json').pid]);
 });

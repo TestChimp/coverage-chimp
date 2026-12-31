@@ -16,7 +16,8 @@ function pathWithoutPs(): string {
   return bin;
 }
 
-test('a killed Playwright is cleaned up without ps, and the CLI ends', { timeout: 90_000 }, async () => {
+// Slim Linux images only: macOS always has ps, and its processes are found through it.
+test('a killed Playwright is cleaned up without ps, and the CLI ends', { timeout: 90_000, skip: process.platform !== 'linux' && 'Linux only' }, async () => {
   const toy = await makeToy('toy-webserver');
   addSlowSpec(toy);
   delete toy.env.COVERAGE_CHIMP_KEEP_RAW;

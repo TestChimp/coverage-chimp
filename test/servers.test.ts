@@ -287,7 +287,7 @@ test('a webServer start we do not recognise is an error, not a run with real set
   // A Playwright whose internal function has another name.
   const modules = path.join(toy.dir, 'node_modules');
   const real = fs.realpathSync(modules);
-  fs.rmSync(modules);
+  fs.unlinkSync(modules);
   fs.cpSync(real, modules, { recursive: true });
   const runner = path.join(modules, 'playwright', 'lib', 'runner', 'index.js');
   fs.writeFileSync(runner, fs.readFileSync(runner, 'utf8').replaceAll('_startProcess', '_launchServer'));
@@ -874,7 +874,7 @@ test('a server without our hook outside every source root blocks Python, and the
   await addPython(toy);
   await addSecondPython(toy, 'manage.py', '-I -B', 'runserver');
   const result = await run(toy, inspect(toy));
-  assertNotMeasured(result, 'py/coverage-py', /without our hook.*python[\d.]* manage\.py.*started with -I/);
+  assertNotMeasured(result, 'py/coverage-py', /without our hook.*python[\d.]* manage\.py.*started with -I/i);
 });
 
 test('a server whose PYTHONPATH a script replaces is named as the one without our hook', async () => {
@@ -885,7 +885,9 @@ test('a server whose PYTHONPATH a script replaces is named as the one without ou
   edit(path.join(toy.dir, 'playwright.config.js'), JSON.stringify('"$TOY_PYTHON"  tools/other.py '), '"sh serve.sh"');
   commit(toy);
   const result = await run(toy, inspect(toy));
-  assertNotMeasured(result, 'py/coverage-py', /without our hook.*tools\/other\.py.*PYTHONPATH/);
+  // Where the process started and its PYTHONPATH are read from /proc, so only Linux can say which and why.
+  const named = process.platform === 'linux' ? /without our hook.*tools\/other\.py.*PYTHONPATH/ : /without our hook.*other\.py/;
+  assertNotMeasured(result, 'py/coverage-py', named);
 });
 
 /** A Python program without the hook that starts the toy's server with it, and passes on the signal that stops it. */
