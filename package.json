@@ -22,8 +22,8 @@
     "test": "npm run build && npm run typecheck && node --experimental-strip-types --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
-    "@testchimp/cli": "2.10.3",
-    "@testchimp/code-coverage": "0.5.2",
+    "@testchimp/cli": "latest",
+    "@testchimp/code-coverage": "latest",
     "@testchimp/playwright": "latest",
     "web-tree-sitter": "0.25.10",
     "yaml": "2.9.1"
