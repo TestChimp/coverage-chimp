@@ -15,9 +15,15 @@ function needsCommonJsSource(): boolean {
   return major === 22 && minor >= 15 && minor < 23;
 }
 
+/** Playwright's own files are loaded as before: handing their source over changes their load order and breaks Playwright 1.40. */
+const PLAYWRIGHT_OWN = /[\\/]node_modules[\\/](?:playwright|playwright-core|@playwright[\\/][^\\/]+)[\\/]/;
+
+/** The CLI's own files (the reporters among them) are loaded as before too. */
+const OWN_DIR = new URL('.', import.meta.url).href;
+
 export const load: LoadHook = async (url, context, nextLoad) => {
   const loaded = await nextLoad(url, context);
-  if (loaded.source == null && loaded.format === 'commonjs' && url.startsWith('file:') && needsCommonJsSource()) {
+  if (loaded.source == null && loaded.format === 'commonjs' && url.startsWith('file:') && needsCommonJsSource() && !PLAYWRIGHT_OWN.test(url) && !url.startsWith(OWN_DIR)) {
     try {
       return { ...loaded, source: readFileSync(fileURLToPath(url)) };
     } catch {

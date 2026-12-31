@@ -95,6 +95,10 @@ test('a CommonJS module without a source gets one only on the Node versions that
   const file = join(mkdtempSync(join((await import('node:os')).tmpdir(), 'chimp-')), 'dep.cjs');
   writeFileSync(file, 'module.exports = 1;\n');
   const out = await load(pathToFileURL(file).href, {}, async () => ({ format: 'commonjs', source: undefined }));
+  const own = await load('file:///app/node_modules/playwright-core/lib/x.js', {}, async () => ({ format: 'commonjs', source: undefined }));
+  assert.equal(own.source, undefined, "Playwright's own files are never given a source");
+  const reporter = await load(pathToFileURL(join(process.cwd(), 'dist', 'reporter.cjs')).href, {}, async () => ({ format: 'commonjs', source: undefined }));
+  assert.equal(reporter.source, undefined, "the CLI's own reporter is never given a source");
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major === 22 && minor >= 15 && minor < 23) assert.equal(String(out.source), 'module.exports = 1;\n');
   else assert.equal(out.source, undefined);
