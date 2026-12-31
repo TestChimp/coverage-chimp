@@ -1,6 +1,6 @@
 {
   "name": "coverage-chimp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Run your existing Playwright suite and get a coverage report, without changing your repo.",
   "repository": "https://github.com/TestChimp/coverage-chimp",
   "license": "MIT",
