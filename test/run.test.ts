@@ -175,7 +175,10 @@ test('the preload path survives quotes, backslashes and spaces in NODE_OPTIONS',
   assert.equal(result.stdout, 'loaded', result.stderr);
 });
 
-test('package.json pins every dependency exactly', () => {
+test('package.json: our own @testchimp packages follow latest, every other dependency is pinned exactly', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  for (const [name, version] of Object.entries(pkg.dependencies)) assert.match(String(version), /^\d+\.\d+\.\d+$/, name);
+  for (const [name, version] of Object.entries(pkg.dependencies)) {
+    if (name.startsWith('@testchimp/')) assert.equal(version, 'latest', name);
+    else assert.match(String(version), /^\d+\.\d+\.\d+$/, name);
+  }
 });
