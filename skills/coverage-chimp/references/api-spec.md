@@ -17,7 +17,7 @@ The API part of the report lists operations (method and path) that tests called,
 
 ## Which calls count
 
-- Only calls to the app's own addresses: the base URL, `webServer` URLs, and measured servers. If the API is on another address, such as `http://localhost:8000`, pass it: `coverage-chimp run --tests <folder> --api-origin http://localhost:8000` (repeat for more). Only local or test addresses.
+- Only calls to the app's own addresses: the base URL, `webServer` URLs, and measured servers. If the API is on another address, such as `http://localhost:8000`, pass it: `npx --yes coverage-chimp@latest run --tests <folder> --api-origin http://localhost:8000` (repeat for more). Only local or test addresses.
 - Calls to other hosts are left out, and the summary says how many. Their addresses appear only on the terminal.
 - Full page loads and normal form posts are not API calls. Calls that the browser tests mock are marked mocked and do not count as covered.
 - API calls need the `@testchimp/playwright` version the CLI brings with it; a project with a different version of its own gets no API calls (README, Known limits). Say so if `check` or the run reports it.

@@ -5,23 +5,22 @@ The result is a local file that you can choose to upload as a private report tha
 
 ## Install
 
-Needs Node 20.9 or later, Playwright 1.40 or later in your project, git, and Linux or macOS.
+Nothing to install. Needs Node 20.9 or later, Playwright 1.40 or later in your project, git, and Linux or macOS.
 
 ```
-git clone https://github.com/TestChimp/coverage-chimp
-cd coverage-chimp
-npm ci
-npm run build
-npm link
+npx coverage-chimp check --tests <folder with the Playwright config>
 ```
+
+`npx` downloads the CLI on first use and changes nothing in your project. To keep it on your PATH instead:
+`npm i -g coverage-chimp`.
 
 ### With your coding agent
 
 The repo also holds a skill, `skills/coverage-chimp/SKILL.md`, that walks a coding agent through the whole audit:
 it asks which coverage you want and where your Playwright tests are, shows one plan, runs the suite once through
 this CLI, and uploads only after you have seen what leaves your machine and given your email. Install it with
-`npx skills add TestChimp/coverage-chimp` and run `/coverage-chimp`. It needs the CLI above. The skill is not part
-of the npm package.
+`npx skills add TestChimp/coverage-chimp` and run `/coverage-chimp`. The skill runs the CLI through `npx` itself, so
+that is the only install. The skill is not part of the npm package.
 
 ## Set up your project
 
@@ -52,10 +51,10 @@ Without it, `openapi` or `swagger` `.yaml`, `.yml` or `.json` is looked for in t
 ## Commands
 
 ```
-coverage-chimp check --tests <folder with the Playwright config>
-coverage-chimp run --tests <folder with the Playwright config> [-- <playwright args>]
-coverage-chimp upload [<run folder>] [--email <address>]
-coverage-chimp delete <report id>
+npx coverage-chimp check --tests <folder with the Playwright config>
+npx coverage-chimp run --tests <folder with the Playwright config> [-- <playwright args>]
+npx coverage-chimp upload [<run folder>] [--email <address>]
+npx coverage-chimp delete <report id>
 ```
 
 * `check` looks over the project and says what is missing. It loads your Playwright config and lists your tests.
@@ -193,3 +192,7 @@ Other
 * Playwright's own terminal output is shown as is. TestChimp's reporter adds many log lines of its own.
 * A component with uncommitted source files is not measured. A shallow clone has less history to compare with.
 * A report is limited to 10 MB gzipped, 50,000 functions and 5,000 API operations.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

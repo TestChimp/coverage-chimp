@@ -46,6 +46,6 @@ The CLI prints the server's own sentence. What to tell the user:
 | `too_large`, `too_many_items` | The report is over a size limit. Offer a smaller part of the suite. Do not cut the bundle by hand. |
 | `422` with a code such as `schema` or `sensitive_path` | The server refused the report's contents. Show the message. Do not edit `bundle.json` by hand or try another upload. |
 
-- A report that is already uploaded cannot be uploaded again: `coverage-chimp delete <report id>` first, and only if the user asks.
+- A report that is already uploaded cannot be uploaded again: `npx --yes coverage-chimp@latest delete <report id>` first, and only if the user asks.
 - If the email never arrives (check spam), the report link still works: open it, enter the same address, and ask for a code.
-- Delete works from the same machine with `coverage-chimp delete <report id>`, or from the delete link.
+- Delete works from the same machine with `npx --yes coverage-chimp@latest delete <report id>`, or from the delete link.
