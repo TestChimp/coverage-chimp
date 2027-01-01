@@ -13,6 +13,7 @@ import { listTests } from './check/list.js';
 import { describe } from './check/print.js';
 import { edge } from './check/redact.js';
 import { CliError } from './errors.js';
+import { readUnitTests, runUnitTests } from './run/unitTests.js';
 import { runSuite, type RunResult } from './run/lifecycle.js';
 import { findPlaywright } from './run/playwright.js';
 import { selection } from './run/selection.js';
@@ -27,6 +28,7 @@ check looks over the project without starting servers or running tests. run meas
 upload sends the report of a run, the latest one if none is named, after you say yes. delete removes it again.
 The report is private: the sign-in link is emailed to the address you give with --email, in COVERAGE_CHIMP_EMAIL, or
 at the prompt in a terminal. --yes needs the run folder to be named and the address to be given.
+  --no-unit-tests                        do not run the unit tests listed under unitTests in the config first
   --allow-remote                         go ahead although the tests run against another machine
   --inspect <app port>:<inspector port>  only if check cannot work out a server's port (repeat for more servers)
   --python <path>                        the Python that has coverage.py
@@ -87,6 +89,7 @@ interface Command {
   python?: string;
   apiOrigins: string[];
   nextBrowserMaps: boolean;
+  unitTests: boolean;
 }
 
 function parse(argv: string[]): Command {
@@ -105,6 +108,7 @@ function parse(argv: string[]): Command {
         python: { type: 'string' },
         'api-origin': { type: 'string', multiple: true },
         'next-browser-maps': { type: 'boolean' },
+        'no-unit-tests': { type: 'boolean' },
         'allow-remote': { type: 'boolean' },
       },
     });
@@ -125,6 +129,7 @@ function parse(argv: string[]): Command {
     python: values.python,
     apiOrigins: (values['api-origin'] ?? []).map(parseApiOrigin),
     nextBrowserMaps: !!values['next-browser-maps'],
+    unitTests: !values['no-unit-tests'],
   };
 }
 
@@ -267,6 +272,12 @@ async function main(argv: string[]): Promise<number> {
       // The summary is of what was written. The notes are not in the file and go through the same pass.
       built = { ...found, bundle: JSON.parse(text), notes: lastPassOver(found.notes) };
     };
+    // The project's own unit tests first, so that their coverage reports are newer than the code. Never before the
+    // checks above, and not at all when they are turned off.
+    if (command.unitTests) {
+      const plan = readUnitTests(checked.repoRoot);
+      if (plan.steps.length) await runUnitTests(plan, checked.repoRoot, say);
+    }
     const result = await runSuite({ ...command, inspect, noPort, workedOut, softStop: true, outputToStderr: command.json, consume });
     const found = failure(result) ?? notMeasured;
     const error = found && lastPass(found);
