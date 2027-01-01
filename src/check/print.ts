@@ -17,6 +17,7 @@ export function describe(r: CheckResult): string {
       ? r.coverageConfig.components.map((c) => `${c.name} (${c.collectors.join(', ')})`).join(', ')
       : r.coverageConfig.found ? 'not valid' : 'none',
   );
+  for (const command of r.unitTests.commands) lines.push(`Unit tests run first: ${command}`);
   for (const i of r.inspect) lines.push(`Inspector: ${i.component}, app port ${i.appPort}, inspector port ${i.inspectorPort}`);
   say('Commit', r.git.commit);
   for (const file of r.git.uncommittedSourceFiles.slice(0, 10)) lines.push(`  not committed: ${file}`);

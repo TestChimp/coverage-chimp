@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { CliError } from '../errors.js';
 import { userServer } from '../run/owner.js';
+import { describeStep, readUnitTests } from '../run/unitTests.js';
 import { findPlaywright, type Playwright } from '../run/playwright.js';
 import { listening } from '../run/listening.js';
 import { blindSpotFinder, MAY_HAVE_BLIND_SPOTS, type BlindSpot } from './blindSpots.js';
@@ -70,6 +71,8 @@ export interface CheckResult {
   /** The warnings about addresses in the test code, which `run` says too. */
   urlWarnings: string[];
   coverageConfig: Omit<ConfigCheck, 'config'>;
+  /** The unit test commands `run` would run first, as they are shown to a person, and what is wrong with the list. */
+  unitTests: { commands: string[]; errors: string[] };
   inspect: InspectPlan['inspect'];
   inspectUnresolved: InspectPlan['unresolved'];
   git: { repo: boolean; commit: string | null; shallow: boolean; uncommittedSourceFiles: string[]; uncommittedTotal: number };
@@ -129,6 +132,8 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
   } else if (!coverageConfig.found) {
     warnings.push(`There is no ${CONFIG_FILE} in the repo, so a run would measure no code. It says which folders and servers to measure.`);
   }
+  const unit = readUnitTests(repoRoot);
+  for (const error of unit.errors) warnings.push(`${CONFIG_FILE}: ${error}`);
   for (const c of coverageConfig.components) {
     for (const source of c.sourceRoots) {
       if (!fs.existsSync(path.resolve(repoRoot, source))) {
@@ -264,6 +269,7 @@ export async function check(testsDir: string, options: CheckOptions = {}): Promi
     otherHosts: addresses.otherHosts.slice(0, SHOWN),
     urlWarnings: addresses.warnings,
     coverageConfig,
+    unitTests: { commands: unit.steps.map((s) => redact(describeStep(s))), errors: unit.errors.map((e) => redact(e)) },
     inspect: plan.inspect,
     inspectUnresolved: plan.unresolved,
     git: {

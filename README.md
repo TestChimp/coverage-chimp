@@ -45,6 +45,32 @@ Commit your code, then add `.testchimp/coverage.json` at the root of your repo. 
 | Python | `coverage-py`, with a `dataDir` | coverage.py 7.13 or later, and the server started by your Playwright `webServer` |
 | Java | `jacoco-tcp`, with `endpoint` and `classesDir` | The app's JVM runs the JaCoCo agent in `tcpserver` mode, and `jacococli` is at `~/.testchimp/tools/` |
 
+### Unit tests (optional)
+
+Your own unit tests can be counted beside the end-to-end run. Coverage Chimp reads a coverage report that they write
+(lcov, Istanbul, JaCoCo, Cobertura, coverage.py JSON or Go). Two entries make it work: a `testReports` entry on the
+component, which says where the report is, and a `unitTests` list, which says how to run them:
+
+```json
+{
+  "components": [
+    { "name": "backend", "language": "javascript", "sourceRoots": ["backend/src"],
+      "collectors": [{ "type": "node-inspector", "endpoints": ["127.0.0.1:9229"] }],
+      "testReports": [{ "layers": ["unit"], "format": "lcov", "path": "backend/coverage/lcov.info", "baseDir": "backend" }] }
+  ],
+  "unitTests": [
+    { "component": "backend", "cwd": "backend", "command": ["npm", "run", "test:coverage"], "timeoutSeconds": 600 }
+  ]
+}
+```
+
+* `command` is a list of words and is run without a shell. `cwd` is a folder inside the repo. `timeoutSeconds` is 600
+  unless you set it (at most 1800). Up to 6 commands run, one after the other, before the Playwright suite.
+* Their output goes to your terminal. TestChimp and Coverage Chimp settings are not passed to them. A failing unit
+  test does not stop the run. The report is used only if it is newer than the commit and the source files.
+* If they leave new files in the repo, `run` lists them. It never removes anything.
+* `check` lists the commands. `--no-unit-tests` on `run` skips them and reads whatever report is already there.
+
 For API field names and enum values, name your OpenAPI file with `"openapi": "path/to/openapi.yaml"` in that file.
 Without it, `openapi` or `swagger` `.yaml`, `.yml` or `.json` is looked for in the root, `docs/` and `api/`.
 
@@ -69,6 +95,7 @@ npx coverage-chimp delete <report id>
 | `--inspect <app port>:<inspector port>` | A Node server you started yourself. Start it with `--inspect=127.0.0.1:<inspector port>`. Repeat for more servers |
 | `--python <path>` | `check`: the Python that has coverage.py |
 | `--api-origin <url>` | `run`: your API is on an address that is neither your base URL nor a `webServer` URL, for example `http://localhost:8000`. Calls to it count as your app's. Repeat for more |
+| `--no-unit-tests` | `run`: do not run the `unitTests` commands first |
 | `--next-browser-maps` | Browser source maps for a `next build` that happens inside the run |
 | `--allow-remote` | Run although the tests point at another machine |
 | `--run-dir <folder>` | Write the run somewhere else, outside the repo |
