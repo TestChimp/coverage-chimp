@@ -23,11 +23,14 @@ export interface CaptureNote {
   version: string | null;
   /** The line was found and changed. */
   changed: boolean;
+  /** It is the copy that the CLI brings, not one in the project. Only that copy records calls. */
+  own?: boolean;
 }
 
 export type ApiCapture = { status: 'measured' } | { status: 'not_measured'; reason: string };
 
-export function judgeApiCapture(notes: CaptureNote[]): ApiCapture {
+export function judgeApiCapture(all: CaptureNote[]): ApiCapture {
+  const notes = all.filter((n) => n.own !== false);
   const bad = notes.find((n) => !n.changed || !isSupportedVersion(n.version));
   if (bad) {
     const version = /^[\w.+-]{1,30}$/.test(bad.version ?? '') ? ` (${bad.version})` : '';

@@ -136,8 +136,7 @@ that `upload` printed and enter your email to get a code. You can share the repo
 page, up to 20, and stop sharing at any time. Nobody else can open it, and no link opens it without signing in.
 Reports made by TestChimp as samples are the one exception.
 
-A report expires after 30 days. To delete it sooner, open the delete link that `upload` printed, or run
-`coverage-chimp delete <report id>` on the same machine, or use Delete on the report page.
+A report expires after 30 days. To delete it sooner, use Delete on the report page, or run `coverage-chimp delete <report id>` on the same machine.
 
 If the upload is refused, `upload` prints the server's reason. When the server asks you to wait a minute or more
 (for example, after the daily limit), `upload` stops and says when to try again, instead of waiting.
