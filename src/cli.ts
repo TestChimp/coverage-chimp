@@ -60,8 +60,11 @@ async function share(argv: string[]): Promise<number> {
       const mailed = uploaded.email.sent
         ? `We emailed the sign-in link to ${uploaded.email.maskedTo}. Open the report link any time and enter your email to get a code.`
         : 'We could not send the email. Open the report link and enter your email to get a code.';
-      say(`\nReport:  ${uploaded.report}\nDelete:  ${uploaded.delete}\n${mailed}\n`);
-      if (json) process.stdout.write(`${JSON.stringify({ ok: true, ...uploaded })}\n`);
+      // The delete link is a secret, so it is never printed. Delete is on the report page, or
+      // `coverage-chimp delete <id>` uses the token kept in the run folder (mode 0600).
+      const { delete: _deleteLink, ...publicFields } = uploaded;
+      say(`\nReport:  ${uploaded.report}\n${mailed}\nTo delete it: use Delete on the report page.\n`);
+      if (json) process.stdout.write(`${JSON.stringify({ ok: true, ...publicFields })}\n`);
     }
     return 0;
   } catch (error) {
