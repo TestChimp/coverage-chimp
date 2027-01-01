@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { SpecDoc } from '../src/api/spec.ts';
 import { apiResult, apiUploads, appOrigins, stripCalls, stripCallsCounted, type Upload } from '../src/api/strip.ts';
 import { looksSensitive, templatePath } from '../src/api/paths.ts';
-import { ROOT, bodies, chimp, makeToy, readLog, start, runToy, tempDir, withServer, type Version } from './helpers.ts';
+import { CLI, ROOT, bodies, chimp, makeToy, readLog, start, runToy, tempDir, withServer, type Version } from './helpers.ts';
 
 const PLANTED = {
   email: 'jane.doe@corp.example',
@@ -452,6 +452,27 @@ for (const [what, change, reason] of FIXTURE_CHANGES) {
     });
   });
 }
+
+test('a TestChimp reporter of an old version in the project does not stop API calls from being measured', async () => {
+  const toy = await makeToy('toy-wrapped');
+  // The project's own copy, as the version it says it is: a copy of the folders it needs, and the rest linked.
+  const shared = path.join(ROOT, 'test', 'playwrights', 'latest', 'node_modules');
+  const modules = path.join(toy.dir, 'node_modules');
+  fs.unlinkSync(modules);
+  fs.mkdirSync(path.join(modules, '@testchimp'), { recursive: true });
+  for (const name of fs.readdirSync(shared)) if (name !== '@testchimp') fs.symlinkSync(path.join(shared, name), path.join(modules, name));
+  for (const name of fs.readdirSync(path.join(shared, '@testchimp'))) {
+    if (name !== 'playwright') fs.symlinkSync(path.join(shared, '@testchimp', name), path.join(modules, '@testchimp', name));
+  }
+  const own = path.join(modules, '@testchimp', 'playwright');
+  fs.cpSync(path.join(shared, '@testchimp', 'playwright'), own, { recursive: true });
+  replaceIn(path.join(own, 'package.json'), '"version": "1.4.1"', '"version": "1.2.9"');
+  await withServer(toy, async () => {
+    const run = await start([CLI, 'run', '--tests', toy.dir, '--run-dir', toy.runDir, '--json'], { env: toy.env }).done;
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout).apiCapture, { status: 'measured' });
+  });
+});
 
 test('calls that all came without an address, or a capture that never loaded, are not an empty list', () => {
   const uploads = [upload([call('/users', { origin: undefined })])];

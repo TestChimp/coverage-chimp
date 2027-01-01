@@ -181,7 +181,10 @@ function keepOrigins(): void {
     } catch {
       // Then it is not one we know.
     }
-    note(`api-capture ${JSON.stringify({ file: found[2], version, changed: !!changed })}`);
+    // Only our own copy captures calls: a copy in the project has its install switched off above, so its version says
+    // nothing about what was recorded.
+    const own = filename.startsWith(path.dirname(require.resolve('@testchimp/playwright/runtime')) + path.sep);
+    note(`api-capture ${JSON.stringify({ file: found[2], version, changed: !!changed, own })}`);
     return compile.call(this, changed ?? content, filename, ...rest);
   };
 }
