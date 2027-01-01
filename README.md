@@ -136,8 +136,7 @@ that `upload` printed and enter your email to get a code. You can share the repo
 page, up to 20, and stop sharing at any time. Nobody else can open it, and no link opens it without signing in.
 Reports made by TestChimp as samples are the one exception.
 
-A report expires after 30 days. To delete it sooner, open the delete link that `upload` printed, or run
-`coverage-chimp delete <report id>` on the same machine, or use Delete on the report page.
+A report expires after 30 days. To delete it sooner, use Delete on the report page, or run `coverage-chimp delete <report id>` on the same machine.
 
 If the upload is refused, `upload` prints the server's reason. When the server asks you to wait a minute or more
 (for example, after the daily limit), `upload` stops and says when to try again, instead of waiting.
@@ -176,8 +175,8 @@ Browser and API
   function that returns early in one test can stay "partly run" although another test ran all of it. Whether a
   function ran at all is not affected.
 * Lines that depend on timing (error handling, retries) can differ from run to run.
-* API calls need `@testchimp/playwright` 1.3.1 or later 1.x. A project with its own older version (for example 1.3.0)
-  gets no API calls, and neither does one where a later release has changed the part the CLI reads.
+* API calls need `@testchimp/playwright` 1.3.0 or later 1.x. A project with its own older version (for example 1.2.9)
+  gets no API calls (`npm i -D @testchimp/playwright@latest` fixes that), and neither does one where a later release has changed the part the CLI reads.
 * Full page loads and normal form posts are not counted as API calls.
 * Path parts that might be ids or private values are replaced, so `/users/signup` can show as `/users/{id}`.
 * Calls to other hosts are left out; name your API's address with `--api-origin` if it is one of them. When no other

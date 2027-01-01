@@ -25,10 +25,10 @@ test('a source without such a line is not changed', () => {
   assert.equal(addOrigin('return { ...maskedTarget( url ), };'), undefined);
 });
 
-test('versions: 1.3.1 and later 1.x are read, older and other majors are not', async () => {
+test('versions: 1.3.0 and later 1.x are read, older and other majors are not', async () => {
   const { isSupportedVersion } = await import('../src/run/apiCapture.ts');
-  for (const v of ['1.3.1', '1.3.9', '1.4.1', '1.10.0']) assert.equal(isSupportedVersion(v), true, v);
-  for (const v of ['1.3.0', '1.2.9', '2.0.0', '0.9.0', '', null, 'latest']) assert.equal(isSupportedVersion(v), false, String(v));
+  for (const v of ['1.3.0', '1.3.1', '1.3.9', '1.4.1', '1.10.0']) assert.equal(isSupportedVersion(v), true, v);
+  for (const v of ['1.2.9', '2.0.0', '0.9.0', '', null, 'latest']) assert.equal(isSupportedVersion(v), false, String(v));
 });
 
 test('the Playwright ES module import is rewritten whatever form the loader gives the source in', async () => {

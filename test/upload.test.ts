@@ -108,7 +108,8 @@ test('upload posts the gzipped bundle, retries, prints the links and keeps the t
   assert.deepEqual([method, url, headers['content-encoding']], ['POST', '/api/public/coverage_reports', 'gzip']);
   assert.equal(gunzipSync(body).toString(), BUNDLE);
   assert.match(result.stdout, new RegExp(`Report: +${server.url}/coverage-report/rep_1\n`));
-  assert.match(result.stdout, new RegExp(`Delete: +${server.url}/coverage-report/rep_1#delete=${TOKEN}\n`));
+  assert.match(result.stdout, /use Delete on the report page/);
+  assert.ok(!(result.stdout + result.stderr).includes(TOKEN), 'the delete token must not reach captured output');
   const stored = path.join(runDir, 'upload.json');
   assert.equal(fs.statSync(stored).mode & 0o777, 0o600);
   assert.equal(JSON.parse(fs.readFileSync(stored, 'utf8')).deleteToken, TOKEN);
@@ -141,6 +142,8 @@ test('a typed yes uploads, and --json prints one object', async () => {
   server.close();
   assert.equal(code, 0);
   assert.equal(JSON.parse(out).id, 'rep_1');
+  assert.ok(!out.includes(TOKEN), 'the delete token must not be in --json output');
+  assert.equal('delete' in JSON.parse(out), false);
 });
 
 test('upload without a folder says which project and run it picked, and asks', async () => {
@@ -292,7 +295,8 @@ test('the final output says the link was emailed, and what to do if it was not',
   const sent = await cli(['upload', runDir, '--yes', '--email', EMAIL], home, server.url);
   assert.equal(sent.code, 0, sent.stderr);
   assert.match(sent.stdout, new RegExp(`Report: +${server.url}/coverage-report/rep_1\n`));
-  assert.match(sent.stdout, /Delete: +http/);
+  assert.doesNotMatch(sent.stdout, /#delete=|Delete: +http/);
+  assert.ok(!(sent.stdout + sent.stderr).includes(TOKEN));
   assert.ok(
     sent.stdout.includes(
       `We emailed the sign-in link to ${MASKED}. Open the report link any time and enter your email to get a code.`,
@@ -313,7 +317,7 @@ test('the final output says the link was emailed, and what to do if it was not',
   assert.doesNotMatch(notSent.stdout, /We emailed/);
 });
 
-test('--json prints ok, id, report, delete, expiresAt and the email result, and no other address', async () => {
+test('--json prints ok, id, report, expiresAt and the email result, no delete link and no other address', async () => {
   const { home, runDir } = twoRuns();
   const answers: Parameters<typeof fakeServer>[0] = [];
   const server = await fakeServer(answers);
@@ -325,7 +329,6 @@ test('--json prints ok, id, report, delete, expiresAt and the email result, and 
     ok: true,
     id: 'rep_1',
     report: `${server.url}/coverage-report/rep_1`,
-    delete: `${server.url}/coverage-report/rep_1#delete=${TOKEN}`,
     expiresAt: '2027-01-28T00:00:00Z',
     email: { sent: true, maskedTo: MASKED },
   });
