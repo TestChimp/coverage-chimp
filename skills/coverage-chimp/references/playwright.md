@@ -8,7 +8,7 @@ What the CLI does. You do not need to do any of it by hand.
 
 ## Before the plan
 
-- `npx --yes coverage-chimp@0.1.3 check --tests <folder with the Playwright config>` prints Playwright's version, the config, the test count, retries and workers, `webServer` commands and ports, base URLs (marked `(not this machine)` when remote), the coverage config, the commit, uncommitted source files, mocked requests, and possible gaps. It starts nothing.
+- `npx --yes coverage-chimp@0.1.4 check --tests <folder with the Playwright config>` prints Playwright's version, the config, the test count, retries and workers, `webServer` commands and ports, base URLs (marked `(not this machine)` when remote), the coverage config, the commit, uncommitted source files, mocked requests, and possible gaps. It starts nothing.
 - A remote base URL is a `Problem:`; `run` refuses it without `--allow-remote`. Never pass that flag for something that looks like production. Ask the user for a local or test address instead.
 - Tests that open `browser.newPage()`, `browser.newContext()`, `chromium.launch()`, popups, or a second tab may not have their browser code or API calls recorded. `check` lists these as possible gaps and the run summary repeats them. Pass them on to the user; do not try to fix the tests.
 - If most requests are mocked in the browser, the backend sees little. Say so before planning backend coverage.
