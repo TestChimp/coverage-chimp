@@ -4,7 +4,7 @@ What the CLI does. You do not need to do any of it by hand.
 
 - It runs the project's own Playwright (`node_modules/.bin/playwright test`, not an npm script) with a preload and an extra reporter. The spec files keep importing `@playwright/test`, and the project's own reporters keep running. It works with Playwright 1.40 or later, CommonJS and ES modules, TypeScript, pnpm, monorepos and paths with spaces.
 - Every TestChimp address and key in the user's shell is removed for the run, and the data goes to a local collector on 127.0.0.1. A suite that already uses `@testchimp/playwright` has its own copy switched off for the run.
-- Raw data goes to `~/.coverage-chimp/runs/<run>/`. Nothing is added to the project's `package.json` or `node_modules`.
+- Raw data goes to `~/.coverage-chimp/runs/<run>/`. The CLI itself adds nothing to the project's `package.json` or `node_modules`; installing Playwright when it is missing is a separate step you do with the user's yes (SKILL.md, step 3).
 
 ## Before the plan
 
@@ -15,7 +15,7 @@ What the CLI does. You do not need to do any of it by hand.
 
 ## Starting and stopping
 
-- Servers in `webServer` are started and stopped by Playwright, and the CLI measures them from inside. Leave the config alone.
+- Servers in `webServer` are started and stopped by Playwright, and the CLI measures them from inside. The config needs no edit.
 - Servers the user starts themselves (outside Playwright) must be started by you, with the plan's flags, before `run`, and stopped after it. Record each process id you start, and stop only those.
 - Playwright stops servers with SIGKILL; the CLI sends SIGTERM first (10 seconds) for servers whose data is written on exit.
 

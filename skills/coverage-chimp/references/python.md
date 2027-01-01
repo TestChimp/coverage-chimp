@@ -1,10 +1,10 @@
 # Python
 
-Collector: `{ "type": "coverage-py", "dataDir": ".testchimp/py/<service>" }` on a component with `"language": "python"`. The CLI sends the data to the run folder instead, so `dataDir` does not fill the user's repo. Do not add a `.coveragerc` or change `pyproject.toml`: the CLI supplies its own coverage settings (`sigterm`, `parallel`) for the run.
+Collector: `{ "type": "coverage-py", "dataDir": ".testchimp/py/<service>" }` on a component with `"language": "python"`. The CLI sends the data to the run folder instead, so `dataDir` does not fill the user's repo. A `.coveragerc` or `pyproject.toml` change is not needed: the CLI supplies its own coverage settings (`sigterm`, `parallel`) for the run.
 
 ## Requirements (`check` reports each)
 
-- coverage.py 7.13 or later in the Python that runs the server. `check` says which interpreter it found and the version. Another interpreter: `--python <path>` (both `check` and `run` take it). If coverage.py is missing, tell the user to install it in their own environment. Do not install it into their project or virtual environment yourself.
+- coverage.py 7.13 or later in the Python that runs the server. `check` says which interpreter it found and the version. Another interpreter: `--python <path>` (both `check` and `run` take it). If coverage.py is missing, say so, and with the user's yes (in the plan) install it into the Python environment that runs the server, for example `<python> -m pip install coverage`. Do not use `--user` or `sudo`.
 - The server must be started by Playwright's `webServer`. `check` notes it when no `webServer` entry appears to start a Python server, and a server you start yourself is not measured.
 
 ## Start with coverage on
