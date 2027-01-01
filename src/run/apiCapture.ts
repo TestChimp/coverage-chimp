@@ -4,14 +4,14 @@
  */
 
 /**
- * Versions of `@testchimp/playwright` that can be read: 1.3.1 and later 1.x. The line we change must still be found
+ * Versions of `@testchimp/playwright` that can be read: 1.3.0 and later 1.x (1.3.0 and 1.3.1 capture calls with the same code). The line we change must still be found
  * (checked per file below), so a release that moves it is "not measured", never guessed. A new major is not trusted.
  */
 export function isSupportedVersion(version: string | null): boolean {
   const m = /^1\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version ?? '');
   if (!m) return false;
-  const [minor, patch] = [Number(m[1]), Number(m[2])];
-  return minor > 3 || (minor === 3 && patch >= 1);
+  const minor = Number(m[1]);
+  return minor >= 3;
 }
 
 /** The two files of the fixture that capture calls: those of pages, and those of the `request` fixture. */
@@ -31,7 +31,7 @@ export function judgeApiCapture(notes: CaptureNote[]): ApiCapture {
   const bad = notes.find((n) => !n.changed || !isSupportedVersion(n.version));
   if (bad) {
     const version = /^[\w.+-]{1,30}$/.test(bad.version ?? '') ? ` (${bad.version})` : '';
-    return { status: 'not_measured', reason: `This @testchimp/playwright version${version} is not supported for API calls yet.` };
+    return { status: 'not_measured', reason: `This @testchimp/playwright version${version} is not supported for API calls yet. It needs 1.3.0 or a later 1.x: run \`npm i -D @testchimp/playwright@latest\` in the project and try again.` };
   }
   if (!CAPTURE_FILES.every((file) => notes.some((n) => n.file === file))) {
     return { status: 'not_measured', reason: "TestChimp's API capture did not load, so no calls could be recorded." };
